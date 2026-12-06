@@ -191,51 +191,8 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
         /// </summary>
         protected virtual bool IsProxyAllowed(string proxyEndpointUrl, string proxyHttpClientName)
         {
-            if (string.IsNullOrEmpty(proxyHttpClientName) ||
-                _options.AllowedProxyHttpClientNames?.Contains(proxyHttpClientName) != true ||
-                !Uri.TryCreate(proxyEndpointUrl, UriKind.Absolute, out var endpoint) ||
-                !IsPlainEndpoint(endpoint) ||
-                _options.AllowedProxyEndpoints == null)
-            {
-                return false;
-            }
-
-            foreach (var allowedEndpoint in _options.AllowedProxyEndpoints)
-            {
-                if (IsEndpointMatch(endpoint, allowedEndpoint))
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        private static bool IsPlainEndpoint(Uri endpoint)
-        {
-            return string.IsNullOrEmpty(endpoint.UserInfo)
-                && string.IsNullOrEmpty(endpoint.Query)
-                && string.IsNullOrEmpty(endpoint.Fragment)
-                && !endpoint.AbsolutePath.Contains("%2F", StringComparison.OrdinalIgnoreCase)
-                && !endpoint.AbsolutePath.Contains("%5C", StringComparison.OrdinalIgnoreCase);
-        }
-
-        private static bool IsEndpointMatch(Uri endpoint, string allowedEndpoint)
-        {
-            if (!Uri.TryCreate(allowedEndpoint, UriKind.Absolute, out var allowed) ||
-                !string.Equals(endpoint.Scheme, allowed.Scheme, StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(endpoint.Host, allowed.Host, StringComparison.OrdinalIgnoreCase) ||
-                endpoint.Port != allowed.Port)
-            {
-                return false;
-            }
-
-            // Only an entry written with a trailing "/" allows the paths below it; any other entry is an exact match.
-            var allowedPath = allowed.AbsolutePath;
-
-            return allowedEndpoint.TrimEnd().EndsWith('/')
-                ? endpoint.AbsolutePath.StartsWith(allowedPath, StringComparison.Ordinal)
-                : string.Equals(endpoint.AbsolutePath.TrimEnd('/'), allowedPath.TrimEnd('/'), StringComparison.Ordinal);
+            return Services.ProxyEndpointPolicy.IsHttpClientAllowed(proxyHttpClientName, _options.AllowedProxyHttpClientNames)
+                && Services.ProxyEndpointPolicy.IsEndpointAllowed(proxyEndpointUrl, _options.AllowedProxyEndpoints);
         }
 
         public override async Task<CapturePaymentRequestResult> CaptureProcessPaymentAsync(CapturePaymentRequest request, CancellationToken cancellationToken = default)
