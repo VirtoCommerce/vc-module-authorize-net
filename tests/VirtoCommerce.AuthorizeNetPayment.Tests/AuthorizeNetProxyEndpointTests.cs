@@ -60,6 +60,10 @@ namespace VirtoCommerce.AuthorizeNetPayment.Tests
         [InlineData("https://gateway.example.com/v1/gateway/outboundRoutesX/route-id")]
         [InlineData("https://user@gateway.example.com/v1/gateway/outboundRoutes/route-id")]
         [InlineData("/v1/gateway/outboundRoutes/route-id")]
+        [InlineData("https://gateway.example.com/v1/gateway/outboundRoutes/route-id?x=1")]
+        [InlineData("https://gateway.example.com/v1/gateway/outboundRoutes/route-id#x")]
+        [InlineData("https://gateway.example.com/v1/gateway/outboundRoutes/..%2F..%2Fother")]
+        [InlineData("https://gateway.example.com/v1/gateway/outboundRoutes/../../other")]
         [InlineData("not a url")]
         [InlineData(null)]
         public async Task PostProcessPayment_EndpointNotConfigured_DoesNotCallTheGateway(string endpointUrl)
@@ -105,6 +109,46 @@ namespace VirtoCommerce.AuthorizeNetPayment.Tests
             var deniedClient = FakeAuthorizeNetClient.Create();
             await CreatePaymentMethod(deniedClient, options).PostProcessPaymentAsync(CreateCardRequest(EndpointUrl + "/more", AllowedClientName), TestContext.Current.CancellationToken);
             Assert.Null(deniedClient.CreateTransactionRequest);
+        }
+
+        [Theory]
+        [InlineData("https://GATEWAY.example.com/v1/gateway/outboundRoutes/route-id")]
+        [InlineData("https://gateway.example.com:443/v1/gateway/outboundRoutes/route-id")]
+        public async Task PostProcessPayment_EquivalentHost_SendsTheTransaction(string endpointUrl)
+        {
+            var client = FakeAuthorizeNetClient.Create();
+            var method = CreatePaymentMethod(client, CreateAllowListOptions());
+
+            await method.PostProcessPaymentAsync(CreateCardRequest(endpointUrl, AllowedClientName), TestContext.Current.CancellationToken);
+
+            Assert.NotNull(client.CreateTransactionRequest);
+        }
+
+        [Fact]
+        public async Task PostProcessPayment_EntryWithoutPath_AllowsOnlyTheRoot()
+        {
+            var options = new AuthorizeNetPaymentMethodOptions
+            {
+                AllowedProxyEndpoints = ["https://gateway.example.com"],
+                AllowedProxyHttpClientNames = [AllowedClientName],
+            };
+            var client = FakeAuthorizeNetClient.Create();
+
+            await CreatePaymentMethod(client, options).PostProcessPaymentAsync(CreateCardRequest(EndpointUrl, AllowedClientName), TestContext.Current.CancellationToken);
+
+            Assert.Null(client.CreateTransactionRequest);
+        }
+
+        [Fact]
+        public async Task PostProcessPayment_AllowListsNull_DoesNotCallTheGateway()
+        {
+            var options = new AuthorizeNetPaymentMethodOptions { AllowedProxyEndpoints = null, AllowedProxyHttpClientNames = null };
+            var client = FakeAuthorizeNetClient.Create();
+
+            var result = await CreatePaymentMethod(client, options).PostProcessPaymentAsync(CreateCardRequest(EndpointUrl, AllowedClientName), TestContext.Current.CancellationToken);
+
+            Assert.False(result.IsSuccess);
+            Assert.Null(client.CreateTransactionRequest);
         }
 
         [Fact]

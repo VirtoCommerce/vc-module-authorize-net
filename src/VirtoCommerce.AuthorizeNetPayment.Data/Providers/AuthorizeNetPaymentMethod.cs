@@ -194,7 +194,7 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
             if (string.IsNullOrEmpty(proxyHttpClientName) ||
                 _options.AllowedProxyHttpClientNames?.Contains(proxyHttpClientName) != true ||
                 !Uri.TryCreate(proxyEndpointUrl, UriKind.Absolute, out var endpoint) ||
-                !string.IsNullOrEmpty(endpoint.UserInfo) ||
+                !IsPlainEndpoint(endpoint) ||
                 _options.AllowedProxyEndpoints == null)
             {
                 return false;
@@ -211,6 +211,15 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
             return false;
         }
 
+        private static bool IsPlainEndpoint(Uri endpoint)
+        {
+            return string.IsNullOrEmpty(endpoint.UserInfo)
+                && string.IsNullOrEmpty(endpoint.Query)
+                && string.IsNullOrEmpty(endpoint.Fragment)
+                && !endpoint.AbsolutePath.Contains("%2F", StringComparison.OrdinalIgnoreCase)
+                && !endpoint.AbsolutePath.Contains("%5C", StringComparison.OrdinalIgnoreCase);
+        }
+
         private static bool IsEndpointMatch(Uri endpoint, string allowedEndpoint)
         {
             if (!Uri.TryCreate(allowedEndpoint, UriKind.Absolute, out var allowed) ||
@@ -221,11 +230,12 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
                 return false;
             }
 
+            // Only an entry written with a trailing "/" allows the paths below it; any other entry is an exact match.
             var allowedPath = allowed.AbsolutePath;
 
-            return allowedPath.EndsWith('/')
+            return allowedEndpoint.TrimEnd().EndsWith('/')
                 ? endpoint.AbsolutePath.StartsWith(allowedPath, StringComparison.Ordinal)
-                : string.Equals(endpoint.AbsolutePath, allowedPath, StringComparison.Ordinal);
+                : string.Equals(endpoint.AbsolutePath.TrimEnd('/'), allowedPath.TrimEnd('/'), StringComparison.Ordinal);
         }
 
         public override async Task<CapturePaymentRequestResult> CaptureProcessPaymentAsync(CapturePaymentRequest request, CancellationToken cancellationToken = default)
