@@ -135,7 +135,7 @@ namespace VirtoCommerce.AuthorizeNetPayment.Tests
             };
         }
 
-        private static Task PostProcess(IAuthorizeNetClient client, PaymentIn payment, CustomerOrder order)
+        private static Task<PostProcessPaymentRequestResult> PostProcess(IAuthorizeNetClient client, PaymentIn payment, CustomerOrder order)
         {
             var method = new AuthorizeNetPaymentMethod(client, null, Options.Create(new AuthorizeNetPaymentMethodOptions()));
 

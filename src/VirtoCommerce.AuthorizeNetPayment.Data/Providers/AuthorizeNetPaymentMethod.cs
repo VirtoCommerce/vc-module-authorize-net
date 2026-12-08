@@ -328,9 +328,7 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
         /// </summary>
         protected virtual AuthorizeNetBillingAddress GetBillTo(PaymentIn payment, CustomerOrder order)
         {
-            var address = payment?.BillingAddress
-                ?? order?.Addresses?.FirstOrDefault(x => x.AddressType == AddressType.Billing)
-                ?? order?.Addresses?.FirstOrDefault(x => x.AddressType == AddressType.BillingAndShipping);
+            var address = FindBillingAddress(payment, order);
 
             if (address == null)
             {
@@ -343,10 +341,28 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
                 LastName = address.LastName,
                 Address = string.Join(" ", new[] { address.Line1, address.Line2 }.Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x.Trim())),
                 City = address.City,
-                State = !string.IsNullOrWhiteSpace(address.RegionName) ? address.RegionName : address.RegionId,
+                State = FirstNonBlank(address.RegionName, address.RegionId),
                 Zip = address.PostalCode,
-                Country = !string.IsNullOrWhiteSpace(address.CountryCode) ? address.CountryCode : address.CountryName,
+                Country = FirstNonBlank(address.CountryCode, address.CountryName),
             };
+        }
+
+        private static OrdersModule.Core.Model.Address FindBillingAddress(PaymentIn payment, CustomerOrder order)
+        {
+            if (payment?.BillingAddress != null)
+            {
+                return payment.BillingAddress;
+            }
+
+            var addresses = order?.Addresses ?? [];
+
+            return addresses.FirstOrDefault(x => x.AddressType == AddressType.Billing)
+                ?? addresses.FirstOrDefault(x => x.AddressType == AddressType.BillingAndShipping);
+        }
+
+        private static string FirstNonBlank(string value, string fallback)
+        {
+            return !string.IsNullOrWhiteSpace(value) ? value : fallback;
         }
 
         private PostProcessPaymentRequestResult ProcessCreateTransactionResult(AuthorizeNetTransactionResult transactionResult, PaymentIn payment, CustomerOrder order) => transactionResult.TransactionResponse switch

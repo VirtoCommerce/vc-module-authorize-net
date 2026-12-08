@@ -1,3 +1,4 @@
+using System.Linq;
 using AuthorizeNet.Api.Contracts.V1;
 using VirtoCommerce.AuthorizeNetPayment.Core.Models;
 
@@ -61,10 +62,9 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Extensions
                 Country = Cut(address.Country, MaxCountryLength),
             };
 
-            var isEmpty = result.FirstName == null && result.LastName == null && result.Address == null &&
-                          result.City == null && result.State == null && result.Zip == null && result.Country == null;
+            var fields = new[] { result.FirstName, result.LastName, result.Address, result.City, result.State, result.Zip, result.Country };
 
-            return isEmpty ? null : result;
+            return fields.All(x => x == null) ? null : result;
         }
 
         private static string Cut(string value, int maxLength)
