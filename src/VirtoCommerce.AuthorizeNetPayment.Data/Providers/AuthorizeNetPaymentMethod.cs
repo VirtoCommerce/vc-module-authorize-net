@@ -134,14 +134,25 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
             AuthorizeNetCreditCard creditCard = null;
             if (request.Parameters["CreditCard"] != null)
             {
+                var proxyEndpointUrl = request.Parameters["ProxyEndpointUrl"];
+                var proxyHttpClientName = request.Parameters["ProxyHttpClientName"];
+
+                if (!IsProxyAllowed(proxyEndpointUrl, proxyHttpClientName))
+                {
+                    return new PostProcessPaymentRequestResult
+                    {
+                        ErrorMessage = "The card transaction proxy is not allowed. Check the Payments:AuthorizeNet:AllowedProxyEndpoints and Payments:AuthorizeNet:AllowedProxyHttpClientNames configuration.",
+                    };
+                }
+
                 var tokenizedCard = JsonConvert.DeserializeObject<dynamic>(request.Parameters["CreditCard"]);
                 creditCard = new AuthorizeNetCreditCard
                 {
                     CardCode = tokenizedCard.Cvv,
                     CardNumber = tokenizedCard.CardNumber,
                     CardExpiration = tokenizedCard.CardExpiration,
-                    ProxyEndpointUrl = request.Parameters["ProxyEndpointUrl"],
-                    ProxyHttpClientName = request.Parameters["ProxyHttpClientName"],
+                    ProxyEndpointUrl = proxyEndpointUrl,
+                    ProxyHttpClientName = proxyHttpClientName,
                 };
             }
 
@@ -172,6 +183,16 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
             {
                 IsSuccess = true,
             });
+        }
+
+        /// <summary>
+        /// A tokenized card transaction is sent only to a proxy endpoint and with an HTTP client that the server configuration allows,
+        /// never to values that come from the payment request alone.
+        /// </summary>
+        protected virtual bool IsProxyAllowed(string proxyEndpointUrl, string proxyHttpClientName)
+        {
+            return Services.ProxyEndpointPolicy.IsHttpClientAllowed(proxyHttpClientName, _options.AllowedProxyHttpClientNames)
+                && Services.ProxyEndpointPolicy.IsEndpointAllowed(proxyEndpointUrl, _options.AllowedProxyEndpoints);
         }
 
         public override async Task<CapturePaymentRequestResult> CaptureProcessPaymentAsync(CapturePaymentRequest request, CancellationToken cancellationToken = default)

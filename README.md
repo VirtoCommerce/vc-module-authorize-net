@@ -25,6 +25,19 @@ Confidential Authorize.Net account settings should be configured in appsetting.j
 }
 ```
 
+Tokenized card transactions sent through a card vault proxy (for example, the Skyflow module) are refused unless the proxy is allowed in appsettings.json:
+* **AllowedProxyEndpoints** - absolute URLs the transaction may be sent to. An entry that ends with `/` also allows every path below it. Default: empty.
+* **AllowedProxyHttpClientNames** - names of the registered HTTP clients the transaction may be sent with. Default: empty.
+
+```json
+"Payments": {
+    "AuthorizeNet": {
+        "AllowedProxyEndpoints": [ "https://<vault-id>.gateway.skyflowapis.com/v1/gateway/outboundRoutes/<route-id>/xml/v1/request.api" ],
+        "AllowedProxyHttpClientNames": [ "Skyflow" ]
+    }
+}
+```
+
 Nonconfidential settings should be configured at Store-specific settings - Stores -> (your store) -> Payment methods -> Authorize.Net -> Settings:
 * **Mode** - Authorize.Net payment gateway mode: test or real.
 * **Process Payment action URL** - URL for post process payment in VC Storefront: {put storefront url here}/api/payments/an/registerpayment.
