@@ -26,5 +26,11 @@ namespace VirtoCommerce.AuthorizeNetPayment.Core.Models
         public AuthorizeNetCreditCard CreditCard { get; set; }
 
         public string PaymentActionType { get; set; }
+
+        /// <summary>
+        /// The payer's billing address, sent to Authorize.Net as <c>billTo</c>.
+        /// Empty to send none.
+        /// </summary>
+        public AuthorizeNetBillingAddress BillTo { get; set; }
     }
 }

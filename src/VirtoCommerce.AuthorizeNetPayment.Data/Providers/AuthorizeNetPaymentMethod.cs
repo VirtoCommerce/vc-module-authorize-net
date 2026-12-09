@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Specialized;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Options;
@@ -8,6 +9,7 @@ using VirtoCommerce.AuthorizeNetPayment.Core;
 using VirtoCommerce.AuthorizeNetPayment.Core.Models;
 using VirtoCommerce.AuthorizeNetPayment.Core.Services;
 using VirtoCommerce.AuthorizeNetPayment.Data.Extensions;
+using VirtoCommerce.CoreModule.Core.Common;
 using VirtoCommerce.OrdersModule.Core.Model;
 using VirtoCommerce.PaymentModule.Core.Model;
 using VirtoCommerce.PaymentModule.Model.Requests;
@@ -169,6 +171,7 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
                 OrderId = order.Id,
                 OrderNumber = order.Number,
                 CreditCard = creditCard,
+                BillTo = GetBillTo(payment, order),
             };
 
             var transactionResult = await _authorizeNetClient.CreateTransactionAsync(transactionRequest);
@@ -339,6 +342,49 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
             return result;
         }
 
+
+        /// <summary>
+        /// The billing address sent to Authorize.Net with the transaction: the payment's billing address,
+        /// otherwise the order's billing address. Null when the order has none.
+        /// </summary>
+        protected virtual AuthorizeNetBillingAddress GetBillTo(PaymentIn payment, CustomerOrder order)
+        {
+            var address = FindBillingAddress(payment, order);
+
+            if (address == null)
+            {
+                return null;
+            }
+
+            return new AuthorizeNetBillingAddress
+            {
+                FirstName = address.FirstName,
+                LastName = address.LastName,
+                Address = string.Join(" ", new[] { address.Line1, address.Line2 }.Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x.Trim())),
+                City = address.City,
+                State = FirstNonBlank(address.RegionName, address.RegionId),
+                Zip = address.PostalCode,
+                Country = FirstNonBlank(address.CountryCode, address.CountryName),
+            };
+        }
+
+        private static OrdersModule.Core.Model.Address FindBillingAddress(PaymentIn payment, CustomerOrder order)
+        {
+            if (payment?.BillingAddress != null)
+            {
+                return payment.BillingAddress;
+            }
+
+            var addresses = order?.Addresses ?? [];
+
+            return addresses.FirstOrDefault(x => x.AddressType == AddressType.Billing)
+                ?? addresses.FirstOrDefault(x => x.AddressType == AddressType.BillingAndShipping);
+        }
+
+        private static string FirstNonBlank(string value, string fallback)
+        {
+            return !string.IsNullOrWhiteSpace(value) ? value : fallback;
+        }
 
         private PostProcessPaymentRequestResult ProcessCreateTransactionResult(AuthorizeNetTransactionResult transactionResult, PaymentIn payment, CustomerOrder order) => transactionResult.TransactionResponse switch
         {
