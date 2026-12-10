@@ -179,6 +179,7 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Services
                 poNumber = request.OrderNumber,
                 payment = paymentType,
                 order = order,
+                billTo = request.BillTo.ToCustomerAddress(),
             };
 
             if (request.Profile != null)

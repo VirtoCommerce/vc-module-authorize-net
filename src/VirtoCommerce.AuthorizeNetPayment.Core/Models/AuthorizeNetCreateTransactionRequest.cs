@@ -54,5 +54,11 @@ namespace VirtoCommerce.AuthorizeNetPayment.Core.Models
         public AuthorizeNetProcessingOptions ProcessingOptions { get; set; }
 
         public AuthorizeNetSubsequentAuthInformation SubsequentAuthInformation { get; set; }
+
+        /// <summary>
+        /// The payer's billing address, sent to Authorize.Net as <c>billTo</c>.
+        /// Empty to send none.
+        /// </summary>
+        public AuthorizeNetBillingAddress BillTo { get; set; }
     }
 }

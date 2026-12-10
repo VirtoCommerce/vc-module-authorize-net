@@ -15,6 +15,7 @@ using VirtoCommerce.AuthorizeNetPayment.Core.Models;
 using VirtoCommerce.AuthorizeNetPayment.Core.Services;
 using VirtoCommerce.AuthorizeNetPayment.Data.Extensions;
 using VirtoCommerce.AuthorizeNetPayment.Data.Services;
+using VirtoCommerce.CoreModule.Core.Common;
 using VirtoCommerce.OrdersModule.Core.Model;
 using VirtoCommerce.PaymentModule.Core.Model;
 using VirtoCommerce.PaymentModule.Core.Model.StoredCredentials;
@@ -156,14 +157,25 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
             AuthorizeNetCreditCard creditCard = null;
             if (request.Parameters["CreditCard"] != null)
             {
+                var proxyEndpointUrl = request.Parameters["ProxyEndpointUrl"];
+                var proxyHttpClientName = request.Parameters["ProxyHttpClientName"];
+
+                if (!IsProxyAllowed(proxyEndpointUrl, proxyHttpClientName))
+                {
+                    return new PostProcessPaymentRequestResult
+                    {
+                        ErrorMessage = "The card transaction proxy is not allowed. Check the Payments:AuthorizeNet:AllowedProxyEndpoints and Payments:AuthorizeNet:AllowedProxyHttpClientNames configuration.",
+                    };
+                }
+
                 var tokenizedCard = JsonConvert.DeserializeObject<dynamic>(request.Parameters["CreditCard"]);
                 creditCard = new AuthorizeNetCreditCard
                 {
                     CardCode = tokenizedCard.Cvv,
                     CardNumber = tokenizedCard.CardNumber,
                     CardExpiration = tokenizedCard.CardExpiration,
-                    ProxyEndpointUrl = request.Parameters["ProxyEndpointUrl"],
-                    ProxyHttpClientName = request.Parameters["ProxyHttpClientName"],
+                    ProxyEndpointUrl = proxyEndpointUrl,
+                    ProxyHttpClientName = proxyHttpClientName,
                 };
             }
 
@@ -180,6 +192,7 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
                 OrderId = order.Id,
                 OrderNumber = order.Number,
                 CreditCard = creditCard,
+                BillTo = GetBillTo(payment, order),
             };
 
             var storeForFutureUse = request.StoreForFutureUse && !string.IsNullOrEmpty(order.CustomerId);
@@ -209,6 +222,16 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
             {
                 IsSuccess = true,
             });
+        }
+
+        /// <summary>
+        /// A tokenized card transaction is sent only to a proxy endpoint and with an HTTP client that the server configuration allows,
+        /// never to values that come from the payment request alone.
+        /// </summary>
+        protected virtual bool IsProxyAllowed(string proxyEndpointUrl, string proxyHttpClientName)
+        {
+            return Services.ProxyEndpointPolicy.IsHttpClientAllowed(proxyHttpClientName, _options.AllowedProxyHttpClientNames)
+                && Services.ProxyEndpointPolicy.IsEndpointAllowed(proxyEndpointUrl, _options.AllowedProxyEndpoints);
         }
 
         public override async Task<CapturePaymentRequestResult> CaptureProcessPaymentAsync(CapturePaymentRequest request, CancellationToken cancellationToken = default)
@@ -846,6 +869,49 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
 
 
         #endregion
+
+        /// <summary>
+        /// The billing address sent to Authorize.Net with the transaction: the payment's billing address,
+        /// otherwise the order's billing address. Null when the order has none.
+        /// </summary>
+        protected virtual AuthorizeNetBillingAddress GetBillTo(PaymentIn payment, CustomerOrder order)
+        {
+            var address = FindBillingAddress(payment, order);
+
+            if (address == null)
+            {
+                return null;
+            }
+
+            return new AuthorizeNetBillingAddress
+            {
+                FirstName = address.FirstName,
+                LastName = address.LastName,
+                Address = string.Join(" ", new[] { address.Line1, address.Line2 }.Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x.Trim())),
+                City = address.City,
+                State = FirstNonBlank(address.RegionName, address.RegionId),
+                Zip = address.PostalCode,
+                Country = FirstNonBlank(address.CountryCode, address.CountryName),
+            };
+        }
+
+        private static OrdersModule.Core.Model.Address FindBillingAddress(PaymentIn payment, CustomerOrder order)
+        {
+            if (payment?.BillingAddress != null)
+            {
+                return payment.BillingAddress;
+            }
+
+            var addresses = order?.Addresses ?? [];
+
+            return addresses.FirstOrDefault(x => x.AddressType == AddressType.Billing)
+                ?? addresses.FirstOrDefault(x => x.AddressType == AddressType.BillingAndShipping);
+        }
+
+        private static string FirstNonBlank(string value, string fallback)
+        {
+            return !string.IsNullOrWhiteSpace(value) ? value : fallback;
+        }
 
         private PostProcessPaymentRequestResult ProcessCreateTransactionResult(AuthorizeNetTransactionResult transactionResult, PaymentIn payment, CustomerOrder order) => transactionResult.TransactionResponse switch
         {
