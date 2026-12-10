@@ -137,7 +137,7 @@ namespace VirtoCommerce.AuthorizeNetPayment.Tests
 
         private static Task<PostProcessPaymentRequestResult> PostProcess(IAuthorizeNetClient client, PaymentIn payment, CustomerOrder order)
         {
-            var method = new AuthorizeNetPaymentMethod(client, null, Options.Create(new AuthorizeNetPaymentMethodOptions()));
+            var method = new AuthorizeNetPaymentMethod(client, null, Options.Create(new AuthorizeNetPaymentMethodOptions()), Microsoft.Extensions.Logging.Abstractions.NullLogger<AuthorizeNetPaymentMethod>.Instance);
 
             return method.PostProcessPaymentAsync(new PostProcessPaymentRequest
             {
@@ -176,6 +176,11 @@ namespace VirtoCommerce.AuthorizeNetPayment.Tests
             public Task<AuthorizeNetTransactionResult> RefundTransactionAsync(AuthorizeNetRefundTransactionRequest request) => throw new System.NotSupportedException();
             public AuthorizeNetTransactionResult VoidTransaction(AuthorizeNetVoidTransactionRequest request) => throw new System.NotSupportedException();
             public Task<AuthorizeNetTransactionResult> VoidTransactionAsync(AuthorizeNetVoidTransactionRequest request) => throw new System.NotSupportedException();
+            public Task<string> FindCustomerProfileIdAsync(AuthorizeNetCustomerLookupRequest request) => throw new System.NotSupportedException();
+            public Task<AuthorizeNetCustomerProfileResult> CreateCustomerProfileAsync(AuthorizeNetCustomerProfileRequest request) => throw new System.NotSupportedException();
+            public Task<AuthorizeNetCustomerProfileResult> CreateCustomerProfileFromTransactionAsync(AuthorizeNetProfileFromTransactionRequest request) => throw new System.NotSupportedException();
+            public Task<AuthorizeNetPaymentProfileResult> GetCustomerPaymentProfileAsync(AuthorizeNetPaymentProfileRequest request) => throw new System.NotSupportedException();
+            public Task<AuthorizeNetBaseResult> DeleteCustomerPaymentProfileAsync(AuthorizeNetPaymentProfileRequest request) => throw new System.NotSupportedException();
         }
     }
 }
