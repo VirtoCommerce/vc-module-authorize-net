@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using VirtoCommerce.Platform.Core.Settings;
 
@@ -27,6 +28,12 @@ namespace VirtoCommerce.AuthorizeNetPayment.Core
         /// How long the gateway answers a repeated stored-card charge with the original transaction: the maximum, eight hours.
         /// </summary>
         public const int StoredPaymentDuplicateWindowSeconds = 28800;
+
+        /// <summary>The response reason code of a transaction refused as a duplicate of one sent within the duplicate window.</summary>
+        public const string DuplicateTransactionReasonCode = "11";
+
+        /// <summary>Authorize.Net's default duplicate window: the same card and amount are refused again for this long.</summary>
+        public static readonly TimeSpan DuplicateWindow = TimeSpan.FromMinutes(2);
 
         /// <summary>Authorize.Net limits merchant customer IDs and invoice numbers to 20 characters.</summary>
         public const int MaxReferenceLength = 20;

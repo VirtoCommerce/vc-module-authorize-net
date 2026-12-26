@@ -195,7 +195,9 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
                 BillTo = GetBillTo(payment, order),
             };
 
-            var storeForFutureUse = request.StoreForFutureUse && !string.IsNullOrEmpty(order.CustomerId);
+            // The card is saved for the user who pays, who may be a colleague of the order's customer.
+            var cardOwnerId = request.StoredCredentialCustomerId;
+            var storeForFutureUse = request.StoreForFutureUse && !string.IsNullOrEmpty(cardOwnerId);
             if (storeForFutureUse)
             {
                 transactionRequest.ProcessingOptions = new AuthorizeNetProcessingOptions
@@ -210,7 +212,7 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
 
             if (result.IsSuccess && storeForFutureUse)
             {
-                result.StoredPaymentMethod = await CreateCardFromTransactionAsync(transactionResult, order, payment, request.StoredCredentialUsage);
+                result.StoredPaymentMethod = await CreateCardFromTransactionAsync(transactionResult, order, payment, request.StoredCredentialUsage, cardOwnerId);
             }
 
             return result;
@@ -455,6 +457,15 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
 
             if (!profileResult.IsSuccess && !(profileResult.IsDuplicate && !string.IsNullOrEmpty(reference.CustomerPaymentProfileId)))
             {
+                _logger.LogWarning(
+                    "Authorize.Net did not save a card for customer {CustomerId} (profile {CustomerProfileId}): validation {ValidationResponseCode}/{ValidationReasonCode} {ValidationReasonText}; errors: {Errors}",
+                    request.CustomerId,
+                    profileRequest.CustomerProfileId,
+                    profileResult.ValidationResponseCode,
+                    profileResult.ValidationReasonCode,
+                    profileResult.ValidationReasonText,
+                    string.Join("; ", (profileResult.Errors ?? []).Select(x => $"{x.Code} {x.Description}")));
+
                 return GetStoreFailure(profileResult);
             }
 
@@ -641,11 +652,17 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
         }
 
         /// <summary>
-        /// Saves the card of an approved checkout payment in the Customer Information Manager and returns it, not persisted;
-        /// the caller records it. A failure is logged and returns null: the payment itself stays approved.
+        /// Saves the card of an approved checkout payment in the Customer Information Manager profile of <paramref name="cardOwnerId"/>,
+        /// the user who paid, and returns it, not persisted; the caller records it. A failure is logged and returns null: the payment
+        /// itself stays approved.
         /// </summary>
-        protected virtual async Task<StoredPaymentMethod> CreateCardFromTransactionAsync(AuthorizeNetTransactionResult transactionResult, CustomerOrder order, PaymentIn payment, StoredCredentialUsage usage)
+        protected virtual async Task<StoredPaymentMethod> CreateCardFromTransactionAsync(AuthorizeNetTransactionResult transactionResult, CustomerOrder order, PaymentIn payment, StoredCredentialUsage usage, string cardOwnerId)
         {
+            if (string.IsNullOrEmpty(cardOwnerId))
+            {
+                return null;
+            }
+
             try
             {
                 var profileRequest = new AuthorizeNetProfileFromTransactionRequest
@@ -654,9 +671,10 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
                     ApiLogin = ApiLogin,
                     TransactionKey = TransactionKey,
                     TransactionId = transactionResult.TransactionId,
-                    MerchantCustomerId = GetMerchantCustomerId(order.CustomerId),
-                    Email = GetEmail(order, payment),
-                    Description = GetProfileDescription(order.CustomerId),
+                    MerchantCustomerId = GetMerchantCustomerId(cardOwnerId),
+                    // The order's e-mail is the order customer's: it goes only into that customer's own profile.
+                    Email = cardOwnerId == order.CustomerId ? GetEmail(order, payment) : null,
+                    Description = GetProfileDescription(cardOwnerId),
                 };
 
                 var profileResult = await _authorizeNetClient.CreateCustomerProfileFromTransactionAsync(profileRequest);
@@ -787,12 +805,27 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
             return new StorePaymentMethodRequestResult
             {
                 Outcome = outcome,
-                ErrorMessage = outcome is ChargeOutcome.HardDecline or ChargeOutcome.SoftDecline
-                    ? "The card was declined. Check the details or try another card."
-                    : "The card could not be saved. Please try again.",
+                ErrorMessage = GetStoreFailureMessage(validation.ReasonCode, outcome),
+                RetryAfter = validation.ReasonCode == ModuleConstants.DuplicateTransactionReasonCode ? ModuleConstants.DuplicateWindow : null,
                 RawCode = validation.ReasonCode,
                 RawMessage = validation.TransactionMessage.Description,
             };
+        }
+
+        /// <summary>
+        /// Authorize.Net refuses the same card again within its duplicate window (2 minutes by default), also when it only
+        /// verifies the card: a buyer who corrects the card code or address and saves at once is refused for that time.
+        /// </summary>
+        private static string GetStoreFailureMessage(string reasonCode, ChargeOutcome outcome)
+        {
+            if (reasonCode == ModuleConstants.DuplicateTransactionReasonCode)
+            {
+                return "This card was checked a moment ago. Wait two minutes, then save it again.";
+            }
+
+            return outcome is ChargeOutcome.HardDecline or ChargeOutcome.SoftDecline
+                ? "The card was declined. Check the details or try another card."
+                : "The card could not be saved. Please try again.";
         }
 
         private static string GetCustomerMessage(ChargeOutcome outcome) => outcome switch

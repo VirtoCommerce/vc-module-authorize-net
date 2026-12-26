@@ -279,6 +279,22 @@ namespace VirtoCommerce.AuthorizeNetPayment.Tests
         }
 
         [Fact]
+        public async Task StorePaymentMethod_SameCardWithinTheDuplicateWindow_AsksToWait()
+        {
+            var context = new AuthorizeNetPaymentMethodTestContext();
+            var failed = new AuthorizeNetCustomerProfileResult { IsSuccess = false, ValidationResponseCode = "3", ValidationReasonCode = "11", ValidationReasonText = "A duplicate transaction has been submitted." };
+            failed.Errors.Add(new AuthorizeNetTransactionMessage { Code = "E00027", Description = "A duplicate transaction has been submitted." });
+            context.Client.Setup(x => x.CreateCustomerProfileAsync(It.IsAny<AuthorizeNetCustomerProfileRequest>())).ReturnsAsync(failed);
+
+            var result = await context.Method.StorePaymentMethodAsync(StoreRequest(), TestContext.Current.CancellationToken);
+
+            result.IsSuccess.Should().BeFalse();
+            result.ErrorMessage.Should().Contain("Wait two minutes", "Authorize.Net refuses the same card again for its duplicate window");
+            result.RetryAfter.Should().Be(TimeSpan.FromMinutes(2));
+            result.RawCode.Should().Be("11");
+        }
+
+        [Fact]
         public async Task StorePaymentMethod_VerifyWithoutBillingAddress_AsksForItWithoutCallingTheGateway()
         {
             var context = new AuthorizeNetPaymentMethodTestContext();
@@ -334,6 +350,7 @@ namespace VirtoCommerce.AuthorizeNetPayment.Tests
 
             var request = CheckoutRequest();
             request.StoreForFutureUse = true;
+            request.StoredCredentialCustomerId = "customer-1";
             request.StoredCredentialUsage = StoredCredentialUsage.Recurring;
             var result = await context.Method.PostProcessPaymentAsync(request, TestContext.Current.CancellationToken);
 
@@ -352,6 +369,47 @@ namespace VirtoCommerce.AuthorizeNetPayment.Tests
             card.NetworkTransactionId.Should().Be("new-ntid");
             card.Usage.Should().Be(StoredCredentialUsage.Recurring);
             card.ExpirationYear.Should().Be(2030);
+        }
+
+        [Fact]
+        public async Task PostProcessPayment_ColleaguePays_SavesTheCardInThePayersProfile()
+        {
+            var context = new AuthorizeNetPaymentMethodTestContext();
+            context.Client.Setup(x => x.CreateTransactionAsync(It.IsAny<AuthorizeNetCreateTransactionRequest>())).ReturnsAsync(Approved());
+            AuthorizeNetProfileFromTransactionRequest profileRequest = null;
+            context.Client.Setup(x => x.CreateCustomerProfileFromTransactionAsync(It.IsAny<AuthorizeNetProfileFromTransactionRequest>()))
+                .Callback<AuthorizeNetProfileFromTransactionRequest>(x => profileRequest = x)
+                .ReturnsAsync(new AuthorizeNetCustomerProfileResult { IsSuccess = true, CustomerProfileId = "profile-7", CustomerPaymentProfileId = "payment-profile-7" });
+
+            var request = CheckoutRequest();
+            request.StoreForFutureUse = true;
+            request.StoredCredentialCustomerId = StoreCustomerId;
+            ((PaymentIn)request.Payment).BillingAddress = new Address { Email = "order-customer@example.com" };
+            var result = await context.Method.PostProcessPaymentAsync(request, TestContext.Current.CancellationToken);
+
+            result.StoredPaymentMethod.Should().NotBeNull();
+            profileRequest.MerchantCustomerId.Should().Be(AuthorizeNetPaymentMethod.GetMerchantCustomerId(StoreCustomerId), "the card goes to the profile of the user who paid, not of the order's customer");
+            profileRequest.Description.Should().Contain(StoreCustomerId);
+            profileRequest.Email.Should().BeNull("the order's e-mail is the order customer's, not the payer's");
+        }
+
+        [Fact]
+        public async Task PostProcessPayment_StoreForFutureUseWithoutCardOwner_SavesNothing()
+        {
+            var context = new AuthorizeNetPaymentMethodTestContext();
+            AuthorizeNetCreateTransactionRequest sent = null;
+            context.Client.Setup(x => x.CreateTransactionAsync(It.IsAny<AuthorizeNetCreateTransactionRequest>()))
+                .Callback<AuthorizeNetCreateTransactionRequest>(x => sent = x)
+                .ReturnsAsync(Approved());
+
+            var request = CheckoutRequest();
+            request.StoreForFutureUse = true;
+            var result = await context.Method.PostProcessPaymentAsync(request, TestContext.Current.CancellationToken);
+
+            result.IsSuccess.Should().BeTrue();
+            result.StoredPaymentMethod.Should().BeNull("a guest has no account to keep the card in");
+            sent.ProcessingOptions.Should().BeNull();
+            context.Client.Verify(x => x.CreateCustomerProfileFromTransactionAsync(It.IsAny<AuthorizeNetProfileFromTransactionRequest>()), Times.Never);
         }
 
         [Fact]
@@ -375,6 +433,7 @@ namespace VirtoCommerce.AuthorizeNetPayment.Tests
 
             var request = CheckoutRequest();
             request.StoreForFutureUse = true;
+            request.StoredCredentialCustomerId = "customer-1";
             var result = await context.Method.PostProcessPaymentAsync(request, TestContext.Current.CancellationToken);
 
             result.IsSuccess.Should().BeTrue("saving the card is best effort; the payment itself succeeded");
