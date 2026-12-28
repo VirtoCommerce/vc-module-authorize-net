@@ -295,6 +295,23 @@ namespace VirtoCommerce.AuthorizeNetPayment.Tests
         }
 
         [Fact]
+        public async Task StorePaymentMethod_ProfileHasNoRoomForAnotherCard_AsksToRemoveOne()
+        {
+            var context = new AuthorizeNetPaymentMethodTestContext();
+            var failed = new AuthorizeNetCustomerProfileResult { IsSuccess = false };
+            failed.Errors.Add(new AuthorizeNetTransactionMessage { Code = "E00042", Description = "You cannot add more than 10 payment profiles." });
+            context.Client.Setup(x => x.CreateCustomerProfileAsync(It.IsAny<AuthorizeNetCustomerProfileRequest>())).ReturnsAsync(failed);
+
+            var result = await context.Method.StorePaymentMethodAsync(StoreRequest(), TestContext.Current.CancellationToken);
+
+            result.IsSuccess.Should().BeFalse();
+            result.IsCardLimitReached.Should().BeTrue();
+            result.ErrorMessage.Should().Contain("Remove a card");
+            result.RetryAfter.Should().BeNull();
+            result.RawCode.Should().Be("E00042");
+        }
+
+        [Fact]
         public async Task StorePaymentMethod_VerifyWithoutBillingAddress_AsksForItWithoutCallingTheGateway()
         {
             var context = new AuthorizeNetPaymentMethodTestContext();

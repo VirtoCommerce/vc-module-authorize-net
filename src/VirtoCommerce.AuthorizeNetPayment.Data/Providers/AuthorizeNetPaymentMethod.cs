@@ -802,6 +802,19 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
                 outcome = ChargeOutcome.ProviderError;
             }
 
+            // A customer profile holds at most 10 payment profiles; removing a saved card makes room for another.
+            if (profileResult.Errors?.Any(x => x.Code == ModuleConstants.PaymentProfileLimitErrorCode) == true)
+            {
+                return new StorePaymentMethodRequestResult
+                {
+                    Outcome = outcome,
+                    IsCardLimitReached = true,
+                    ErrorMessage = "You have saved as many cards as allowed. Remove a card you no longer use, then add this one.",
+                    RawCode = ModuleConstants.PaymentProfileLimitErrorCode,
+                    RawMessage = profileResult.Errors.First(x => x.Code == ModuleConstants.PaymentProfileLimitErrorCode).Description,
+                };
+            }
+
             return new StorePaymentMethodRequestResult
             {
                 Outcome = outcome,

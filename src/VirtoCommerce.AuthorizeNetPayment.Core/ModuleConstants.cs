@@ -32,6 +32,9 @@ namespace VirtoCommerce.AuthorizeNetPayment.Core
         /// <summary>The response reason code of a transaction refused as a duplicate of one sent within the duplicate window.</summary>
         public const string DuplicateTransactionReasonCode = "11";
 
+        /// <summary>The customer profile already holds the most payment profiles Authorize.Net allows (10).</summary>
+        public const string PaymentProfileLimitErrorCode = "E00042";
+
         /// <summary>Authorize.Net's default duplicate window: the same card and amount are refused again for this long.</summary>
         public static readonly TimeSpan DuplicateWindow = TimeSpan.FromMinutes(2);
 
