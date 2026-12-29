@@ -1,4 +1,4 @@
-using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Moq;
 using VirtoCommerce.AuthorizeNetPayment.Core;
@@ -16,6 +16,8 @@ namespace VirtoCommerce.AuthorizeNetPayment.Tests
     internal sealed class AuthorizeNetPaymentMethodTestContext
     {
         public Mock<IAuthorizeNetClient> Client { get; } = new();
+
+        public Mock<ILogger<AuthorizeNetPaymentMethod>> Logger { get; } = new();
 
         public AuthorizeNetPaymentMethod Method { get; }
 
@@ -40,7 +42,7 @@ namespace VirtoCommerce.AuthorizeNetPayment.Tests
                 Client.Object,
                 new Mock<IAuthorizeNetCheckoutService>().Object,
                 Options.Create(new AuthorizeNetPaymentMethodOptions { ApiLogin = "login", TxnKey = "key" }),
-                NullLogger<AuthorizeNetPaymentMethod>.Instance)
+                Logger.Object)
             {
                 Settings =
                 [

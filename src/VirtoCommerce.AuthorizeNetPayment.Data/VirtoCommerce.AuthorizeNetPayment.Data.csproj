@@ -26,4 +26,7 @@
   <ItemGroup>
     <ProjectReference Include="..\VirtoCommerce.AuthorizeNetPayment.Core\VirtoCommerce.AuthorizeNetPayment.Core.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="VirtoCommerce.AuthorizeNetPayment.Tests" />
+  </ItemGroup>
 </Project>

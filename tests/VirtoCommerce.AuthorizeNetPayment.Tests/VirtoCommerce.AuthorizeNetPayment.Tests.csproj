@@ -27,6 +27,11 @@
     </PackageReference>
   </ItemGroup>
   <ItemGroup>
+    <Reference Include="AuthorizeNET">
+      <HintPath>..\..\lib\AuthorizeNET.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\..\src\VirtoCommerce.AuthorizeNetPayment.Core\VirtoCommerce.AuthorizeNetPayment.Core.csproj" />
     <ProjectReference Include="..\..\src\VirtoCommerce.AuthorizeNetPayment.Data\VirtoCommerce.AuthorizeNetPayment.Data.csproj" />
     <ProjectReference Include="..\..\src\VirtoCommerce.AuthorizeNetPayment.Web\VirtoCommerce.AuthorizeNetPayment.Web.csproj" />

@@ -273,7 +273,7 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
         {
             var payment = request.GetPayment();
 
-            if (payment.IsApproved && payment.PaymentStatus != PaymentStatus.Paid)
+            if (payment.IsApproved && payment.PaymentStatus != PaymentStatus.Paid && payment.PaymentStatus != PaymentStatus.PartiallyRefunded)
             {
                 throw new InvalidOperationException("Only settled payments can be refunded");
             }
@@ -281,6 +281,18 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
             if (string.IsNullOrEmpty(payment.OuterId))
             {
                 throw new InvalidOperationException("Transaction ID is empty.");
+            }
+
+            var capturedAmount = GetCapturedAmount(payment);
+            var refundableAmount = capturedAmount - GetRefundedAmount(payment);
+            var refundAmount = request.AmountToRefund > 0 ? request.AmountToRefund : refundableAmount;
+
+            if (refundableAmount <= 0 || refundAmount > refundableAmount)
+            {
+                return new RefundPaymentRequestResult
+                {
+                    ErrorMessage = string.Format(CultureInfo.InvariantCulture, "The refund exceeds the amount that can still be refunded: {0:0.00}.", Math.Max(refundableAmount, 0m)),
+                };
             }
 
             var transactionDetailsRequest = new AuthorizeNetTransactionRequest
@@ -295,9 +307,6 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
 
             // test on null or invalid transaction id
             var result = new RefundPaymentRequestResult();
-
-            var refundAmount = request.AmountToRefund > 0 ? Math.Min(request.AmountToRefund, payment.Sum) : payment.Sum;
-            var isPartialRefund = refundAmount < payment.Sum;
 
             if (transactionDetails.IsSettled)
             {
@@ -315,17 +324,24 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
 
                 if (refundTransactionResult.TransactionResponse == TransactionResponse.Approved)
                 {
+                    var isFullyRefunded = refundAmount == refundableAmount;
+
                     result.IsSuccess = true;
-                    result.NewPaymentStatus = payment.PaymentStatus = isPartialRefund ? PaymentStatus.PartiallyRefunded : PaymentStatus.Refunded;
+                    result.NewRefundStatus = RefundStatus.Processed;
+                    result.NewPaymentStatus = payment.PaymentStatus = isFullyRefunded ? PaymentStatus.Refunded : PaymentStatus.PartiallyRefunded;
                     payment.Status = payment.PaymentStatus.ToString();
-                    payment.VoidedDate = DateTime.UtcNow;
+
+                    if (isFullyRefunded)
+                    {
+                        payment.VoidedDate = DateTime.UtcNow;
+                    }
                 }
                 else
                 {
                     result.ErrorMessage = refundTransactionResult.TransactionMessage?.Description;
                 }
             }
-            else if (isPartialRefund)
+            else if (refundAmount < capturedAmount)
             {
                 // An unsettled transaction can only be voided as a whole.
                 result.ErrorMessage = "A partial refund is possible once the transaction has settled. Void the payment to cancel it in full.";
@@ -344,11 +360,28 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
                 var voidResult = await VoidProcessPaymentAsync(voidRequest, cancellationToken);
 
                 result.IsSuccess = voidResult.IsSuccess;
+                result.NewRefundStatus = voidResult.IsSuccess ? RefundStatus.Processed : RefundStatus.Pending;
                 result.NewPaymentStatus = voidResult.NewPaymentStatus;
                 result.ErrorMessage = voidResult.ErrorMessage;
             }
 
             return result;
+        }
+
+        /// <summary>
+        /// The captured amount: the sum of the processed capture documents, or the whole payment when it has none
+        /// (a sale, or a capture made without a document).
+        /// </summary>
+        private static decimal GetCapturedAmount(PaymentIn payment)
+        {
+            var captures = payment.Captures?.Where(x => x.Status == nameof(CaptureStatus.Processed)).ToList();
+            return captures?.Count > 0 ? captures.Sum(x => x.Amount) : payment.Sum;
+        }
+
+        /// <summary>The amount already returned. The refund being processed is still pending, so it isn't counted.</summary>
+        private static decimal GetRefundedAmount(PaymentIn payment)
+        {
+            return payment.Refunds?.Where(x => x.Status == nameof(RefundStatus.Processed)).Sum(x => x.Amount) ?? 0m;
         }
 
         public override async Task<VoidPaymentRequestResult> VoidProcessPaymentAsync(VoidPaymentRequest request, CancellationToken cancellationToken = default)
@@ -479,7 +512,7 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
             card.Token = reference.CustomerPaymentProfileId;
             card.Usage = request.Usage;
             card.ConsentId = request.ConsentId;
-            await FillCardDetailsAsync(card, null);
+            await TryFillCardDetailsAsync(card, null);
 
             return new StorePaymentMethodRequestResult { IsSuccess = true, Outcome = ChargeOutcome.Succeeded, StoredPaymentMethod = card };
         }
@@ -761,7 +794,7 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
                 card.InitialOrderId = order.Id;
                 card.InitialPaymentId = payment?.Id;
                 card.Usage = usage;
-                await FillCardDetailsAsync(card, transactionResult.NetworkTransactionId);
+                await TryFillCardDetailsAsync(card, transactionResult.NetworkTransactionId);
 
                 return card;
             }
@@ -769,6 +802,21 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
             {
                 _logger.LogError(ex, "Saving the Authorize.Net card of order {OrderId} failed", order.Id);
                 return null;
+            }
+        }
+
+        /// <summary>
+        /// Reads the card details of a card that is already saved at Authorize.Net: a failure here must not lose the card.
+        /// </summary>
+        private async Task TryFillCardDetailsAsync(StoredPaymentMethod card, string networkTransactionId)
+        {
+            try
+            {
+                await FillCardDetailsAsync(card, networkTransactionId);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Reading the details of the saved Authorize.Net card {CustomerPaymentProfileId} failed", card.Token);
             }
         }
 
@@ -824,13 +872,18 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
             try
             {
                 // Release the hold of the authorization the new one replaces; an expired authorization simply can't be voided.
-                await _authorizeNetClient.VoidTransactionAsync(new AuthorizeNetVoidTransactionRequest
+                var voidResult = await _authorizeNetClient.VoidTransactionAsync(new AuthorizeNetVoidTransactionRequest
                 {
                     IsLiveMode = IsLiveMode,
                     ApiLogin = ApiLogin,
                     TransactionKey = TransactionKey,
                     TransactionId = replacedTransactionId,
                 });
+
+                if (voidResult?.TransactionResponse != TransactionResponse.Approved)
+                {
+                    _logger.LogWarning("Authorize.Net did not void the replaced authorization {TransactionId}: {Reason}", replacedTransactionId, voidResult?.TransactionMessage.Description);
+                }
             }
             catch (Exception ex)
             {
@@ -935,7 +988,8 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
         }
 
         /// <summary>
-        /// Authorize.Net limits merchant customer IDs to 20 characters; platform user IDs are usually 36-character GUIDs.
+        /// Authorize.Net limits merchant customer IDs to 20 characters; platform user IDs are usually 36-character GUIDs, and the
+        /// start of a GUID is unique enough. Other long IDs (e.g. imported ones) can start the same, so they are hashed.
         /// </summary>
         public static string GetMerchantCustomerId(string customerId)
         {
@@ -945,7 +999,14 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
             }
 
             var compact = customerId.Replace("-", string.Empty);
-            return compact.Length > ModuleConstants.MaxReferenceLength ? compact[..ModuleConstants.MaxReferenceLength] : compact;
+            if (compact.Length <= ModuleConstants.MaxReferenceLength)
+            {
+                return compact;
+            }
+
+            return Guid.TryParse(customerId, out _)
+                ? compact[..ModuleConstants.MaxReferenceLength]
+                : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(customerId)))[..ModuleConstants.MaxReferenceLength];
         }
 
         private static string GetProfileDescription(string customerId) => $"Virto Commerce customer {customerId}";

@@ -240,14 +240,18 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Services
                 ItemElementName = ItemChoiceType.transactionKey,
             };
 
-            var transactionRequest = new transactionRequestType
+            return ProcessTransactionRequest(merchantAuthentication, CreateCaptureRequest(request));
+        }
+
+        internal static transactionRequestType CreateCaptureRequest(AuthorizeNetCaptureTransactionRequest request)
+        {
+            return new transactionRequestType
             {
                 transactionType = transactionTypeEnum.priorAuthCaptureTransaction.ToString(), // capture prior only
                 amount = request.TransactionAmount,
+                amountSpecified = true, // without it, the amount is left out of the request
                 refTransId = request.TransactionId,
             };
-
-            return ProcessTransactionRequest(merchantAuthentication, transactionRequest);
         }
 
         public Task<AuthorizeNetTransactionResult> CaptureTransactionAsync(AuthorizeNetCaptureTransactionRequest request)
@@ -267,6 +271,11 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Services
                 ItemElementName = ItemChoiceType.transactionKey,
             };
 
+            return ProcessTransactionRequest(merchantAuthentication, CreateRefundRequest(request));
+        }
+
+        internal static transactionRequestType CreateRefundRequest(AuthorizeNetRefundTransactionRequest request)
+        {
             var creditCard = new creditCardType
             {
                 cardNumber = request.PaymentData,
@@ -276,15 +285,14 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Services
             //standard api call to retrieve response
             var paymentType = new paymentType { Item = creditCard };
 
-            var transactionRequest = new transactionRequestType
+            return new transactionRequestType
             {
                 transactionType = transactionTypeEnum.refundTransaction.ToString(),
                 payment = paymentType,
                 amount = request.TransactionAmount,
+                amountSpecified = true, // without it, the amount is left out of the request
                 refTransId = request.TransactionId,
             };
-
-            return ProcessTransactionRequest(merchantAuthentication, transactionRequest);
         }
 
         public Task<AuthorizeNetTransactionResult> RefundTransactionAsync(AuthorizeNetRefundTransactionRequest request)

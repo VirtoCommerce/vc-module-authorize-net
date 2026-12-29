@@ -693,6 +693,51 @@ namespace VirtoCommerce.AuthorizeNetPayment.Tests
             AuthorizeNetPaymentMethod.GetMerchantCustomerId(customerId).Should().Be(expected);
         }
 
+        [Fact]
+        public void GetMerchantCustomerId_LongIdsWithTheSameStart_AreDifferent()
+        {
+            var first = AuthorizeNetPaymentMethod.GetMerchantCustomerId("acme-corporation-user-0001");
+
+            first.Should().HaveLength(ModuleConstants.MaxReferenceLength);
+            AuthorizeNetPaymentMethod.GetMerchantCustomerId("acme-corporation-user-0001").Should().Be(first);
+            AuthorizeNetPaymentMethod.GetMerchantCustomerId("acme-corporation-user-0002").Should().NotBe(first);
+        }
+
+        [Fact]
+        public async Task StorePaymentMethod_CardDetailsCannotBeRead_StillReturnsTheSavedCard()
+        {
+            var context = new AuthorizeNetPaymentMethodTestContext();
+            context.Client.Setup(x => x.FindCustomerProfileIdAsync(It.IsAny<AuthorizeNetCustomerLookupRequest>()))
+                .ReturnsAsync(new AuthorizeNetCustomerLookupResult { CustomerProfileId = "profile-1" });
+            context.Client.Setup(x => x.CreateCustomerProfileAsync(It.IsAny<AuthorizeNetCustomerProfileRequest>()))
+                .ReturnsAsync(new AuthorizeNetCustomerProfileResult { IsSuccess = true, CustomerProfileId = "profile-1", CustomerPaymentProfileId = "card-1" });
+            context.Client.Setup(x => x.GetCustomerPaymentProfileAsync(It.IsAny<AuthorizeNetPaymentProfileRequest>()))
+                .ThrowsAsync(new System.InvalidOperationException("timeout"));
+
+            var result = await context.Method.StorePaymentMethodAsync(StoreRequest(), TestContext.Current.CancellationToken);
+
+            result.IsSuccess.Should().BeTrue();
+            result.StoredPaymentMethod.Token.Should().Be("card-1");
+        }
+
+        [Theory]
+        [InlineData("1", 0)]
+        [InlineData("3", 1)]
+        public async Task ProcessStoredPayment_ReplacedAuthorizationNotVoided_IsLogged(string voidResponseCode, int expectedWarnings)
+        {
+            var context = new AuthorizeNetPaymentMethodTestContext();
+            context.Client.Setup(x => x.CreateTransactionAsync(It.IsAny<AuthorizeNetCreateTransactionRequest>())).ReturnsAsync(Approved("auth-2"));
+            context.Client.Setup(x => x.VoidTransactionAsync(It.IsAny<AuthorizeNetVoidTransactionRequest>()))
+                .ReturnsAsync(new AuthorizeNetTransactionResult { TransactionResponseCode = voidResponseCode });
+            var request = ChargeRequest(MerchantInitiatedReason.Reauthorization);
+            request.Payment = new PaymentIn { OuterId = "auth-1" };
+
+            var result = await context.Method.ProcessStoredPaymentAsync(request, TestContext.Current.CancellationToken);
+
+            result.IsSuccess.Should().BeTrue();
+            context.Logger.Invocations.Count(x => x.Arguments[0] is Microsoft.Extensions.Logging.LogLevel.Warning).Should().Be(expectedWarnings);
+        }
+
         private static ProcessStoredPaymentRequest ChargeRequest(MerchantInitiatedReason reason)
         {
             return new ProcessStoredPaymentRequest
