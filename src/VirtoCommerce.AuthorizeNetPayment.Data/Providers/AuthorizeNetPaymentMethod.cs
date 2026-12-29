@@ -256,6 +256,7 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
             if (captureResult.TransactionResponse == TransactionResponse.Approved)
             {
                 result.IsSuccess = true;
+                result.OuterId = captureResult.TransactionId;
                 result.NewPaymentStatus = payment.PaymentStatus = PaymentStatus.Paid;
                 payment.Status = payment.PaymentStatus.ToString();
                 payment.IsApproved = true;
@@ -352,6 +353,7 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
             return new RefundPaymentRequestResult
             {
                 IsSuccess = true,
+                OuterId = refundTransactionResult.TransactionId,
                 NewRefundStatus = RefundStatus.Processed,
                 NewPaymentStatus = payment.PaymentStatus,
             };
@@ -373,6 +375,8 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
             return new RefundPaymentRequestResult
             {
                 IsSuccess = voidResult.IsSuccess,
+                // A void keeps the ID of the transaction it cancels.
+                OuterId = voidResult.IsSuccess ? payment.OuterId : null,
                 NewRefundStatus = voidResult.IsSuccess ? RefundStatus.Processed : RefundStatus.Pending,
                 NewPaymentStatus = voidResult.NewPaymentStatus,
                 ErrorMessage = voidResult.ErrorMessage,

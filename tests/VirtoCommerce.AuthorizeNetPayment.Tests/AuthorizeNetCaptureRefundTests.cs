@@ -121,6 +121,54 @@ public class AuthorizeNetCaptureRefundTests
         context.Client.Verify(x => x.VoidTransactionAsync(It.IsAny<AuthorizeNetVoidTransactionRequest>()), Times.Never);
     }
 
+    [Fact]
+    public async Task Refund_SettledTransaction_KeepsTheRefundTransactionId()
+    {
+        var context = CreateContext("settledSuccessfully");
+
+        var result = await RefundAsync(context, PaidPayment(), 10m);
+
+        result.OuterId.Should().Be("refund-1");
+    }
+
+    [Fact]
+    public async Task Refund_Void_KeepsTheVoidedTransactionId()
+    {
+        var context = CreateContext("capturedPendingSettlement");
+
+        var result = await RefundAsync(context, PaidPayment(), 25m);
+
+        result.OuterId.Should().Be("txn-1");
+    }
+
+    [Fact]
+    public async Task Refund_Declined_HasNoTransactionId()
+    {
+        var context = CreateContext("capturedPendingSettlement");
+        context.Client.Setup(x => x.VoidTransactionAsync(It.IsAny<AuthorizeNetVoidTransactionRequest>()))
+            .ReturnsAsync(new AuthorizeNetTransactionResult { TransactionResponseCode = "3" });
+
+        var result = await RefundAsync(context, PaidPayment(), 25m);
+
+        result.IsSuccess.Should().BeFalse();
+        result.OuterId.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Capture_KeepsTheCaptureTransactionId()
+    {
+        var context = new AuthorizeNetPaymentMethodTestContext();
+        context.Client.Setup(x => x.CaptureTransactionAsync(It.IsAny<AuthorizeNetCaptureTransactionRequest>())).ReturnsAsync(Approved("capture-1"));
+        var payment = new PaymentIn { Id = "payment-1", OuterId = "txn-1", Sum = 25m, PaymentStatus = PaymentStatus.Authorized };
+
+        var result = await context.Method.CaptureProcessPaymentAsync(
+            new CapturePaymentRequest { Payment = payment, Order = new CustomerOrder { Id = "order-1" }, CaptureAmount = 18.5m },
+            TestContext.Current.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue();
+        result.OuterId.Should().Be("capture-1");
+    }
+
     [Theory]
     [InlineData(10, false)]
     [InlineData(25, true)]
