@@ -38,6 +38,9 @@ namespace VirtoCommerce.AuthorizeNetPayment.Core
         /// <summary>Authorize.Net's default duplicate window: the same card and amount are refused again for this long.</summary>
         public static readonly TimeSpan DuplicateWindow = TimeSpan.FromMinutes(2);
 
+        /// <summary>Decimal places of an amount paid in cents.</summary>
+        public const int AmountDecimals = 2;
+
         /// <summary>Authorize.Net limits merchant customer IDs and invoice numbers to 20 characters.</summary>
         public const int MaxReferenceLength = 20;
 

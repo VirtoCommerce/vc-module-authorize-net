@@ -450,7 +450,7 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
         }
 
         /// <summary>Payment sums can carry fractions of a cent, but a refund is entered and paid in cents.</summary>
-        private static decimal RoundAmount(decimal amount) => Math.Round(amount, 2, MidpointRounding.AwayFromZero);
+        private static decimal RoundAmount(decimal amount) => Math.Round(amount, ModuleConstants.AmountDecimals, MidpointRounding.AwayFromZero);
 
         public override async Task<VoidPaymentRequestResult> VoidProcessPaymentAsync(VoidPaymentRequest request, CancellationToken cancellationToken = default)
         {
