@@ -320,7 +320,7 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Services
         }
 
 
-        public Task<string> FindCustomerProfileIdAsync(AuthorizeNetCustomerLookupRequest request)
+        public Task<AuthorizeNetCustomerLookupResult> FindCustomerProfileIdAsync(AuthorizeNetCustomerLookupRequest request)
         {
             SetApiMode(request.IsLiveMode);
 
@@ -331,9 +331,21 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Services
             });
             controller.Execute();
 
-            // Record not found (E00040) leaves no response: the customer has no profile yet.
-            var response = controller.GetApiResponse();
-            return Task.FromResult(response?.profile?.customerProfileId);
+            ANetApiResponse apiResponse = controller.GetApiResponse();
+            apiResponse ??= controller.GetErrorResponse();
+
+            var isSuccess = apiResponse?.messages != null && apiResponse.messages.resultCode.IsSuccessfulApiResponse();
+            var errors = GetMessages(apiResponse);
+            var result = new AuthorizeNetCustomerLookupResult
+            {
+                IsSuccess = isSuccess,
+                // Record not found (E00040): the customer has no profile yet.
+                IsNotFound = !isSuccess && errors.Exists(x => x.Code == RecordNotFoundCode),
+                Errors = isSuccess ? new List<AuthorizeNetTransactionMessage>() : errors,
+                CustomerProfileId = (apiResponse as getCustomerProfileResponse)?.profile?.customerProfileId,
+            };
+
+            return Task.FromResult(result);
         }
 
         public Task<AuthorizeNetCustomerProfileResult> CreateCustomerProfileAsync(AuthorizeNetCustomerProfileRequest request)

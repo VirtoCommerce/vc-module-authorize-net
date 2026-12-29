@@ -427,18 +427,41 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
             // The Accept.js nonce works once, so the card goes straight into the customer's existing profile when there is one,
             // found by the merchant customer ID derived from the user ID (no retry after a "duplicate profile" answer).
             var merchantCustomerId = GetMerchantCustomerId(request.CustomerId);
+            var lookup = await _authorizeNetClient.FindCustomerProfileIdAsync(new AuthorizeNetCustomerLookupRequest
+            {
+                IsLiveMode = IsLiveMode,
+                ApiLogin = ApiLogin,
+                TransactionKey = TransactionKey,
+                MerchantCustomerId = merchantCustomerId,
+            });
+
+            var customerProfileId = lookup.CustomerProfileId;
+            if (string.IsNullOrEmpty(customerProfileId) && !lookup.IsNotFound)
+            {
+                // The lookup failed, e.g. the customer has two profiles with the same merchant customer ID. Creating another
+                // profile would only be refused as a duplicate, so use the profile of the customer's own saved cards.
+                customerProfileId = request.ProviderCustomerRef;
+                if (string.IsNullOrEmpty(customerProfileId))
+                {
+                    var errors = string.Join("; ", lookup.Errors.Select(x => $"{x.Code} {x.Description}"));
+                    _logger.LogWarning("Authorize.Net could not find the profile of customer {CustomerId}: {Errors}", request.CustomerId, errors);
+
+                    return new StorePaymentMethodRequestResult
+                    {
+                        Outcome = ChargeOutcome.ProviderError,
+                        ErrorMessage = "The card could not be saved. Please try again.",
+                        RawCode = lookup.Errors.FirstOrDefault()?.Code,
+                        RawMessage = errors,
+                    };
+                }
+            }
+
             var profileRequest = new AuthorizeNetCustomerProfileRequest
             {
                 IsLiveMode = IsLiveMode,
                 ApiLogin = ApiLogin,
                 TransactionKey = TransactionKey,
-                CustomerProfileId = await _authorizeNetClient.FindCustomerProfileIdAsync(new AuthorizeNetCustomerLookupRequest
-                {
-                    IsLiveMode = IsLiveMode,
-                    ApiLogin = ApiLogin,
-                    TransactionKey = TransactionKey,
-                    MerchantCustomerId = merchantCustomerId,
-                }),
+                CustomerProfileId = customerProfileId,
                 MerchantCustomerId = merchantCustomerId,
                 Description = GetProfileDescription(request.CustomerId),
                 DataDescriptor = dataDescriptor,
@@ -672,8 +695,8 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
                     TransactionKey = TransactionKey,
                     TransactionId = transactionResult.TransactionId,
                     MerchantCustomerId = GetMerchantCustomerId(cardOwnerId),
-                    // The order's e-mail is the order customer's: it goes only into that customer's own profile.
-                    Email = cardOwnerId == order.CustomerId ? GetEmail(order, payment) : null,
+                    // No e-mail, as in a profile made on the account page: Authorize.Net tells a duplicate profile by the merchant
+                    // customer ID, description and e-mail together, so an e-mail here would make a second profile for the same user.
                     Description = GetProfileDescription(cardOwnerId),
                 };
 
@@ -891,12 +914,6 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
         {
             var digits = new string((accountNumber ?? string.Empty).Where(char.IsDigit).ToArray());
             return digits.Length >= 4 ? digits[^4..] : null;
-        }
-
-        private static string GetEmail(CustomerOrder order, PaymentIn payment)
-        {
-            return payment?.BillingAddress?.Email
-                ?? order.Addresses?.Select(x => x.Email).FirstOrDefault(x => !string.IsNullOrEmpty(x));
         }
 
         private static AuthorizeNetBillingAddress GetBillingAddress(NameValueCollection parameters)

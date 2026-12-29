@@ -176,7 +176,7 @@ namespace VirtoCommerce.AuthorizeNetPayment.Tests
             public Task<AuthorizeNetTransactionResult> RefundTransactionAsync(AuthorizeNetRefundTransactionRequest request) => throw new System.NotSupportedException();
             public AuthorizeNetTransactionResult VoidTransaction(AuthorizeNetVoidTransactionRequest request) => throw new System.NotSupportedException();
             public Task<AuthorizeNetTransactionResult> VoidTransactionAsync(AuthorizeNetVoidTransactionRequest request) => throw new System.NotSupportedException();
-            public Task<string> FindCustomerProfileIdAsync(AuthorizeNetCustomerLookupRequest request) => throw new System.NotSupportedException();
+            public Task<AuthorizeNetCustomerLookupResult> FindCustomerProfileIdAsync(AuthorizeNetCustomerLookupRequest request) => throw new System.NotSupportedException();
             public Task<AuthorizeNetCustomerProfileResult> CreateCustomerProfileAsync(AuthorizeNetCustomerProfileRequest request) => throw new System.NotSupportedException();
             public Task<AuthorizeNetCustomerProfileResult> CreateCustomerProfileFromTransactionAsync(AuthorizeNetProfileFromTransactionRequest request) => throw new System.NotSupportedException();
             public Task<AuthorizeNetPaymentProfileResult> GetCustomerPaymentProfileAsync(AuthorizeNetPaymentProfileRequest request) => throw new System.NotSupportedException();

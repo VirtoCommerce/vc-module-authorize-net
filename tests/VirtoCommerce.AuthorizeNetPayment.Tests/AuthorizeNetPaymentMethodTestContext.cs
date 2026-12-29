@@ -32,6 +32,10 @@ namespace VirtoCommerce.AuthorizeNetPayment.Tests
                     OriginalNetworkTransactionId = "profile-ntid",
                 });
 
+            Client
+                .Setup(x => x.FindCustomerProfileIdAsync(It.IsAny<AuthorizeNetCustomerLookupRequest>()))
+                .ReturnsAsync(new AuthorizeNetCustomerLookupResult { IsNotFound = true });
+
             Method = new AuthorizeNetPaymentMethod(
                 Client.Object,
                 new Mock<IAuthorizeNetCheckoutService>().Object,

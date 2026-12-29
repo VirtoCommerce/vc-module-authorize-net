@@ -232,7 +232,7 @@ namespace VirtoCommerce.AuthorizeNetPayment.Tests
             AuthorizeNetCustomerLookupRequest lookup = null;
             context.Client.Setup(x => x.FindCustomerProfileIdAsync(It.IsAny<AuthorizeNetCustomerLookupRequest>()))
                 .Callback<AuthorizeNetCustomerLookupRequest>(x => lookup = x)
-                .ReturnsAsync("profile-existing");
+                .ReturnsAsync(new AuthorizeNetCustomerLookupResult { IsSuccess = true, CustomerProfileId = "profile-existing" });
             context.Client.Setup(x => x.CreateCustomerProfileAsync(It.IsAny<AuthorizeNetCustomerProfileRequest>()))
                 .ReturnsAsync(new AuthorizeNetCustomerProfileResult { IsSuccess = true, CustomerProfileId = "profile-existing", CustomerPaymentProfileId = "payment-profile-3" });
 
@@ -246,10 +246,60 @@ namespace VirtoCommerce.AuthorizeNetPayment.Tests
         }
 
         [Fact]
+        public async Task StorePaymentMethod_ProfileLookupFails_AddsTheCardToTheProfileOfTheCustomersSavedCards()
+        {
+            var context = new AuthorizeNetPaymentMethodTestContext();
+            context.Client.Setup(x => x.FindCustomerProfileIdAsync(It.IsAny<AuthorizeNetCustomerLookupRequest>()))
+                .ReturnsAsync(LookupFailure());
+            context.Client.Setup(x => x.CreateCustomerProfileAsync(It.IsAny<AuthorizeNetCustomerProfileRequest>()))
+                .ReturnsAsync(new AuthorizeNetCustomerProfileResult { IsSuccess = true, CustomerProfileId = "profile-saved", CustomerPaymentProfileId = "payment-profile-4" });
+
+            var request = StoreRequest();
+            request.ProviderCustomerRef = "profile-saved";
+            var result = await context.Method.StorePaymentMethodAsync(request, TestContext.Current.CancellationToken);
+
+            result.IsSuccess.Should().BeTrue();
+            result.StoredPaymentMethod.ProviderCustomerRef.Should().Be("profile-saved");
+            context.Client.Verify(x => x.CreateCustomerProfileAsync(It.Is<AuthorizeNetCustomerProfileRequest>(r => r.CustomerProfileId == "profile-saved")), Times.Once,
+                "a new profile would be refused as a duplicate");
+        }
+
+        [Fact]
+        public async Task StorePaymentMethod_ProfileLookupFailsWithoutSavedCards_IsRefusedWithoutCreatingAProfile()
+        {
+            var context = new AuthorizeNetPaymentMethodTestContext();
+            context.Client.Setup(x => x.FindCustomerProfileIdAsync(It.IsAny<AuthorizeNetCustomerLookupRequest>()))
+                .ReturnsAsync(LookupFailure());
+
+            var result = await context.Method.StorePaymentMethodAsync(StoreRequest(), TestContext.Current.CancellationToken);
+
+            result.IsSuccess.Should().BeFalse();
+            result.Outcome.Should().Be(ChargeOutcome.ProviderError);
+            result.RawCode.Should().Be("E00001");
+            context.Client.Verify(x => x.CreateCustomerProfileAsync(It.IsAny<AuthorizeNetCustomerProfileRequest>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task StorePaymentMethod_NoProfileYet_IgnoresTheSavedCardsProfile()
+        {
+            var context = new AuthorizeNetPaymentMethodTestContext();
+            context.Client.Setup(x => x.CreateCustomerProfileAsync(It.IsAny<AuthorizeNetCustomerProfileRequest>()))
+                .ReturnsAsync(new AuthorizeNetCustomerProfileResult { IsSuccess = true, CustomerProfileId = "profile-new", CustomerPaymentProfileId = "payment-profile-1" });
+
+            var request = StoreRequest();
+            request.ProviderCustomerRef = "profile-deleted";
+            var result = await context.Method.StorePaymentMethodAsync(request, TestContext.Current.CancellationToken);
+
+            result.IsSuccess.Should().BeTrue();
+            context.Client.Verify(x => x.CreateCustomerProfileAsync(It.Is<AuthorizeNetCustomerProfileRequest>(r => r.CustomerProfileId == null)), Times.Once,
+                "Authorize.Net has no profile for the customer any more");
+        }
+
+        [Fact]
         public async Task StorePaymentMethod_CardAlreadyInTheProfile_ReturnsItsExistingPaymentProfile()
         {
             var context = new AuthorizeNetPaymentMethodTestContext();
-            context.Client.Setup(x => x.FindCustomerProfileIdAsync(It.IsAny<AuthorizeNetCustomerLookupRequest>())).ReturnsAsync("profile-1");
+            context.Client.Setup(x => x.FindCustomerProfileIdAsync(It.IsAny<AuthorizeNetCustomerLookupRequest>())).ReturnsAsync(new AuthorizeNetCustomerLookupResult { IsSuccess = true, CustomerProfileId = "profile-1" });
             // the same card again: an error that carries the existing payment profile's ID
             context.Client.Setup(x => x.CreateCustomerProfileAsync(It.IsAny<AuthorizeNetCustomerProfileRequest>()))
                 .ReturnsAsync(new AuthorizeNetCustomerProfileResult { IsSuccess = false, CustomerProfileId = "profile-1", CustomerPaymentProfileId = "payment-profile-1", DuplicateId = string.Empty });
@@ -408,6 +458,26 @@ namespace VirtoCommerce.AuthorizeNetPayment.Tests
             profileRequest.MerchantCustomerId.Should().Be(AuthorizeNetPaymentMethod.GetMerchantCustomerId(StoreCustomerId), "the card goes to the profile of the user who paid, not of the order's customer");
             profileRequest.Description.Should().Contain(StoreCustomerId);
             profileRequest.Email.Should().BeNull("the order's e-mail is the order customer's, not the payer's");
+        }
+
+        [Fact]
+        public async Task PostProcessPayment_OrderCustomerPays_SavesTheCardInAProfileWithoutEmail()
+        {
+            var context = new AuthorizeNetPaymentMethodTestContext();
+            context.Client.Setup(x => x.CreateTransactionAsync(It.IsAny<AuthorizeNetCreateTransactionRequest>())).ReturnsAsync(Approved());
+            AuthorizeNetProfileFromTransactionRequest profileRequest = null;
+            context.Client.Setup(x => x.CreateCustomerProfileFromTransactionAsync(It.IsAny<AuthorizeNetProfileFromTransactionRequest>()))
+                .Callback<AuthorizeNetProfileFromTransactionRequest>(x => profileRequest = x)
+                .ReturnsAsync(new AuthorizeNetCustomerProfileResult { IsSuccess = true, CustomerProfileId = "profile-8", CustomerPaymentProfileId = "payment-profile-8" });
+
+            var request = CheckoutRequest();
+            request.StoreForFutureUse = true;
+            request.StoredCredentialCustomerId = "customer-1";
+            ((PaymentIn)request.Payment).BillingAddress = new Address { Email = "order-customer@example.com" };
+            var result = await context.Method.PostProcessPaymentAsync(request, TestContext.Current.CancellationToken);
+
+            result.StoredPaymentMethod.Should().NotBeNull();
+            profileRequest.Email.Should().BeNull("a profile made on the account page has no e-mail, and a different e-mail would make a second profile");
         }
 
         [Fact]
@@ -599,6 +669,13 @@ namespace VirtoCommerce.AuthorizeNetPayment.Tests
                 Reason = reason,
                 CaptureMode = StoredPaymentCaptureMode.AuthorizeOnly,
             };
+        }
+
+        private static AuthorizeNetCustomerLookupResult LookupFailure()
+        {
+            var result = new AuthorizeNetCustomerLookupResult();
+            result.Errors.Add(new AuthorizeNetTransactionMessage { Code = "E00001", Description = "An error occurred during processing." });
+            return result;
         }
 
         private static StorePaymentMethodRequest StoreRequest()

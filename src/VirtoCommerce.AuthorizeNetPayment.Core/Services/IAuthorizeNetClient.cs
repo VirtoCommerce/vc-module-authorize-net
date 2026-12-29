@@ -51,9 +51,9 @@ namespace VirtoCommerce.AuthorizeNetPayment.Core.Services
         Task<AuthorizeNetTransactionResult> VoidTransactionAsync(AuthorizeNetVoidTransactionRequest request);
 
         /// <summary>
-        /// Finds the customer profile with this merchant customer ID; null when there is none.
+        /// Finds the customer profile with this merchant customer ID. The result tells a missing profile from a failed lookup.
         /// </summary>
-        Task<string> FindCustomerProfileIdAsync(AuthorizeNetCustomerLookupRequest request);
+        Task<AuthorizeNetCustomerLookupResult> FindCustomerProfileIdAsync(AuthorizeNetCustomerLookupRequest request);
 
         /// <summary>
         /// Saves a card from an Accept.js nonce in the Customer Information Manager, optionally validated with an authorization.
