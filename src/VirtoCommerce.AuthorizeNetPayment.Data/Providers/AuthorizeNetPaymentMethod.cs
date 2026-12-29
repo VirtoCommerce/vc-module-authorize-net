@@ -273,7 +273,7 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
         {
             var payment = request.GetPayment();
 
-            if (payment.IsApproved && payment.PaymentStatus != PaymentStatus.Paid && payment.PaymentStatus != PaymentStatus.PartiallyRefunded)
+            if (payment.IsApproved && payment.PaymentStatus is not (PaymentStatus.Paid or PaymentStatus.PartiallyRefunded))
             {
                 throw new InvalidOperationException("Only settled payments can be refunded");
             }
@@ -305,67 +305,78 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
 
             var transactionDetails = await _authorizeNetClient.GetTransactionDetailsAsync(transactionDetailsRequest);
 
-            // test on null or invalid transaction id
-            var result = new RefundPaymentRequestResult();
-
             if (transactionDetails.IsSettled)
             {
-                var transactionRequest = new AuthorizeNetRefundTransactionRequest
-                {
-                    IsLiveMode = IsLiveMode,
-                    ApiLogin = ApiLogin,
-                    TransactionKey = TransactionKey,
-                    TransactionId = payment.OuterId,
-                    TransactionAmount = refundAmount,
-                    PaymentData = transactionDetails.PaymentData,
-                };
-
-                var refundTransactionResult = await _authorizeNetClient.RefundTransactionAsync(transactionRequest);
-
-                if (refundTransactionResult.TransactionResponse == TransactionResponse.Approved)
-                {
-                    var isFullyRefunded = refundAmount == refundableAmount;
-
-                    result.IsSuccess = true;
-                    result.NewRefundStatus = RefundStatus.Processed;
-                    result.NewPaymentStatus = payment.PaymentStatus = isFullyRefunded ? PaymentStatus.Refunded : PaymentStatus.PartiallyRefunded;
-                    payment.Status = payment.PaymentStatus.ToString();
-
-                    if (isFullyRefunded)
-                    {
-                        payment.VoidedDate = DateTime.UtcNow;
-                    }
-                }
-                else
-                {
-                    result.ErrorMessage = refundTransactionResult.TransactionMessage?.Description;
-                }
+                return await RefundSettledTransactionAsync(payment, transactionDetails.PaymentData, refundAmount, isFullyRefunded: refundAmount == refundableAmount);
             }
-            else if (refundAmount < capturedAmount)
+
+            if (refundAmount < capturedAmount)
             {
                 // An unsettled transaction can only be voided as a whole.
-                result.ErrorMessage = "A partial refund is possible once the transaction has settled. Void the payment to cancel it in full.";
-            }
-            else
-            {
-                var order = request.GetOrder();
-                var voidRequest = new VoidPaymentRequest
+                return new RefundPaymentRequestResult
                 {
-                    PaymentId = payment.Id,
-                    Payment = payment,
-                    OrderId = order.Id,
-                    Order = order,
+                    ErrorMessage = "A partial refund is possible once the transaction has settled. Void the payment to cancel it in full.",
                 };
-
-                var voidResult = await VoidProcessPaymentAsync(voidRequest, cancellationToken);
-
-                result.IsSuccess = voidResult.IsSuccess;
-                result.NewRefundStatus = voidResult.IsSuccess ? RefundStatus.Processed : RefundStatus.Pending;
-                result.NewPaymentStatus = voidResult.NewPaymentStatus;
-                result.ErrorMessage = voidResult.ErrorMessage;
             }
 
-            return result;
+            return await VoidUnsettledTransactionAsync(request, payment, cancellationToken);
+        }
+
+        private async Task<RefundPaymentRequestResult> RefundSettledTransactionAsync(PaymentIn payment, string paymentData, decimal refundAmount, bool isFullyRefunded)
+        {
+            var transactionRequest = new AuthorizeNetRefundTransactionRequest
+            {
+                IsLiveMode = IsLiveMode,
+                ApiLogin = ApiLogin,
+                TransactionKey = TransactionKey,
+                TransactionId = payment.OuterId,
+                TransactionAmount = refundAmount,
+                PaymentData = paymentData,
+            };
+
+            var refundTransactionResult = await _authorizeNetClient.RefundTransactionAsync(transactionRequest);
+
+            if (refundTransactionResult.TransactionResponse != TransactionResponse.Approved)
+            {
+                return new RefundPaymentRequestResult { ErrorMessage = refundTransactionResult.TransactionMessage?.Description };
+            }
+
+            payment.PaymentStatus = isFullyRefunded ? PaymentStatus.Refunded : PaymentStatus.PartiallyRefunded;
+            payment.Status = payment.PaymentStatus.ToString();
+
+            if (isFullyRefunded)
+            {
+                payment.VoidedDate = DateTime.UtcNow;
+            }
+
+            return new RefundPaymentRequestResult
+            {
+                IsSuccess = true,
+                NewRefundStatus = RefundStatus.Processed,
+                NewPaymentStatus = payment.PaymentStatus,
+            };
+        }
+
+        private async Task<RefundPaymentRequestResult> VoidUnsettledTransactionAsync(RefundPaymentRequest request, PaymentIn payment, CancellationToken cancellationToken)
+        {
+            var order = request.GetOrder();
+            var voidRequest = new VoidPaymentRequest
+            {
+                PaymentId = payment.Id,
+                Payment = payment,
+                OrderId = order.Id,
+                Order = order,
+            };
+
+            var voidResult = await VoidProcessPaymentAsync(voidRequest, cancellationToken);
+
+            return new RefundPaymentRequestResult
+            {
+                IsSuccess = voidResult.IsSuccess,
+                NewRefundStatus = voidResult.IsSuccess ? RefundStatus.Processed : RefundStatus.Pending,
+                NewPaymentStatus = voidResult.NewPaymentStatus,
+                ErrorMessage = voidResult.ErrorMessage,
+            };
         }
 
         /// <summary>
