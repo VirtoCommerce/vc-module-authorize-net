@@ -249,8 +249,10 @@ namespace VirtoCommerce.AuthorizeNetPayment.Tests
         public async Task StorePaymentMethod_ProfileLookupFails_AddsTheCardToTheProfileOfTheCustomersSavedCards()
         {
             var context = new AuthorizeNetPaymentMethodTestContext();
-            context.Client.Setup(x => x.FindCustomerProfileIdAsync(It.IsAny<AuthorizeNetCustomerLookupRequest>()))
+            context.Client.Setup(x => x.FindCustomerProfileIdAsync(It.Is<AuthorizeNetCustomerLookupRequest>(r => r.CustomerProfileId == null)))
                 .ReturnsAsync(LookupFailure());
+            context.Client.Setup(x => x.FindCustomerProfileIdAsync(It.Is<AuthorizeNetCustomerLookupRequest>(r => r.CustomerProfileId == "profile-saved")))
+                .ReturnsAsync(new AuthorizeNetCustomerLookupResult { IsSuccess = true, CustomerProfileId = "profile-saved" });
             context.Client.Setup(x => x.CreateCustomerProfileAsync(It.IsAny<AuthorizeNetCustomerProfileRequest>()))
                 .ReturnsAsync(new AuthorizeNetCustomerProfileResult { IsSuccess = true, CustomerProfileId = "profile-saved", CustomerPaymentProfileId = "payment-profile-4" });
 
@@ -262,6 +264,26 @@ namespace VirtoCommerce.AuthorizeNetPayment.Tests
             result.StoredPaymentMethod.ProviderCustomerRef.Should().Be("profile-saved");
             context.Client.Verify(x => x.CreateCustomerProfileAsync(It.Is<AuthorizeNetCustomerProfileRequest>(r => r.CustomerProfileId == "profile-saved")), Times.Once,
                 "a new profile would be refused as a duplicate");
+        }
+
+        [Fact]
+        public async Task StorePaymentMethod_ProfileJustMadeAtCheckoutIsNotSearchableYet_AddsTheCardToIt()
+        {
+            // Authorize.Net finds a profile by the merchant customer ID only some time after it is made; a new profile meanwhile
+            // is refused as a duplicate and spends the Accept.js nonce.
+            var context = new AuthorizeNetPaymentMethodTestContext();
+            context.Client.Setup(x => x.FindCustomerProfileIdAsync(It.Is<AuthorizeNetCustomerLookupRequest>(r => r.CustomerProfileId == "profile-from-checkout")))
+                .ReturnsAsync(new AuthorizeNetCustomerLookupResult { IsSuccess = true, CustomerProfileId = "profile-from-checkout" });
+            context.Client.Setup(x => x.CreateCustomerProfileAsync(It.IsAny<AuthorizeNetCustomerProfileRequest>()))
+                .ReturnsAsync(new AuthorizeNetCustomerProfileResult { IsSuccess = true, CustomerProfileId = "profile-from-checkout", CustomerPaymentProfileId = "payment-profile-2" });
+
+            var request = StoreRequest();
+            request.ProviderCustomerRef = "profile-from-checkout";
+            var result = await context.Method.StorePaymentMethodAsync(request, TestContext.Current.CancellationToken);
+
+            result.IsSuccess.Should().BeTrue();
+            context.Client.Verify(x => x.CreateCustomerProfileAsync(It.Is<AuthorizeNetCustomerProfileRequest>(r => r.CustomerProfileId == "profile-from-checkout")), Times.Once);
+            context.Client.Verify(x => x.CreateCustomerProfileAsync(It.Is<AuthorizeNetCustomerProfileRequest>(r => r.CustomerProfileId == null)), Times.Never);
         }
 
         [Fact]
@@ -310,6 +332,22 @@ namespace VirtoCommerce.AuthorizeNetPayment.Tests
             result.StoredPaymentMethod.Id.Should().BeNull("the caller decides whether it is a card it already has");
             result.StoredPaymentMethod.ProviderCustomerRef.Should().Be("profile-1");
             result.StoredPaymentMethod.Token.Should().Be("payment-profile-1");
+        }
+
+        [Fact]
+        public async Task StorePaymentMethod_CardCodeDoesNotMatch_AsksToCheckTheCardDetails()
+        {
+            var context = new AuthorizeNetPaymentMethodTestContext();
+            var failed = new AuthorizeNetCustomerProfileResult { IsSuccess = false, ValidationResponseCode = "2", ValidationReasonCode = "65", ValidationReasonText = "This transaction has been declined." };
+            failed.Errors.Add(new AuthorizeNetTransactionMessage { Code = "E00027", Description = "This transaction has been declined." });
+            context.Client.Setup(x => x.CreateCustomerProfileAsync(It.IsAny<AuthorizeNetCustomerProfileRequest>())).ReturnsAsync(failed);
+
+            var result = await context.Method.StorePaymentMethodAsync(StoreRequest(), TestContext.Current.CancellationToken);
+
+            result.IsSuccess.Should().BeFalse();
+            result.Outcome.Should().Be(ChargeOutcome.SoftDecline, "the storefront then says the card was declined and asks to check the details");
+            result.ErrorMessage.Should().Be("The card was declined. Check the details or try another card.");
+            result.RawCode.Should().Be("65");
         }
 
         [Fact]

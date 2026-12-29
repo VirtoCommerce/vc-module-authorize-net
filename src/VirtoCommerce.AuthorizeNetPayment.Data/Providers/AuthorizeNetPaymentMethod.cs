@@ -427,33 +427,10 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
             // The Accept.js nonce works once, so the card goes straight into the customer's existing profile when there is one,
             // found by the merchant customer ID derived from the user ID (no retry after a "duplicate profile" answer).
             var merchantCustomerId = GetMerchantCustomerId(request.CustomerId);
-            var lookup = await _authorizeNetClient.FindCustomerProfileIdAsync(new AuthorizeNetCustomerLookupRequest
+            var (customerProfileId, lookupFailure) = await FindCustomerProfileAsync(request, merchantCustomerId);
+            if (lookupFailure != null)
             {
-                IsLiveMode = IsLiveMode,
-                ApiLogin = ApiLogin,
-                TransactionKey = TransactionKey,
-                MerchantCustomerId = merchantCustomerId,
-            });
-
-            var customerProfileId = lookup.CustomerProfileId;
-            if (string.IsNullOrEmpty(customerProfileId) && !lookup.IsNotFound)
-            {
-                // The lookup failed, e.g. the customer has two profiles with the same merchant customer ID. Creating another
-                // profile would only be refused as a duplicate, so use the profile of the customer's own saved cards.
-                customerProfileId = request.ProviderCustomerRef;
-                if (string.IsNullOrEmpty(customerProfileId))
-                {
-                    var errors = string.Join("; ", lookup.Errors.Select(x => $"{x.Code} {x.Description}"));
-                    _logger.LogWarning("Authorize.Net could not find the profile of customer {CustomerId}: {Errors}", request.CustomerId, errors);
-
-                    return new StorePaymentMethodRequestResult
-                    {
-                        Outcome = ChargeOutcome.ProviderError,
-                        ErrorMessage = "The card could not be saved. Please try again.",
-                        RawCode = lookup.Errors.FirstOrDefault()?.Code,
-                        RawMessage = errors,
-                    };
-                }
+                return lookupFailure;
             }
 
             var profileRequest = new AuthorizeNetCustomerProfileRequest
@@ -679,6 +656,59 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
         /// the user who paid, and returns it, not persisted; the caller records it. A failure is logged and returns null: the payment
         /// itself stays approved.
         /// </summary>
+        /// <summary>
+        /// The customer's profile to add the card to, or none when the customer has no profile yet. The Accept.js nonce is
+        /// spent by the first call that carries it, also by one Authorize.Net refuses, so the profile must be right first time.
+        /// </summary>
+        protected virtual async Task<(string CustomerProfileId, StorePaymentMethodRequestResult Failure)> FindCustomerProfileAsync(StorePaymentMethodRequest request, string merchantCustomerId)
+        {
+            var lookup = await LookUpCustomerProfileAsync(merchantCustomerId, customerProfileId: null);
+            if (!string.IsNullOrEmpty(lookup.CustomerProfileId))
+            {
+                return (lookup.CustomerProfileId, null);
+            }
+
+            // Not found by the merchant customer ID: a profile made moments ago by a checkout payment is not searchable yet,
+            // and a customer with two profiles of the same ID can't be found at all. A new profile would then be refused as
+            // a duplicate. The profile of the customer's saved cards takes the card instead, if Authorize.Net still has it.
+            if (!string.IsNullOrEmpty(request.ProviderCustomerRef))
+            {
+                var saved = await LookUpCustomerProfileAsync(merchantCustomerId: null, request.ProviderCustomerRef);
+                if (!string.IsNullOrEmpty(saved.CustomerProfileId))
+                {
+                    return (saved.CustomerProfileId, null);
+                }
+            }
+
+            if (lookup.IsNotFound)
+            {
+                return (null, null);
+            }
+
+            var errors = string.Join("; ", lookup.Errors.Select(x => $"{x.Code} {x.Description}"));
+            _logger.LogWarning("Authorize.Net could not find the profile of customer {CustomerId}: {Errors}", request.CustomerId, errors);
+
+            return (null, new StorePaymentMethodRequestResult
+            {
+                Outcome = ChargeOutcome.ProviderError,
+                ErrorMessage = "The card could not be saved. Please try again.",
+                RawCode = lookup.Errors.FirstOrDefault()?.Code,
+                RawMessage = errors,
+            });
+        }
+
+        private Task<AuthorizeNetCustomerLookupResult> LookUpCustomerProfileAsync(string merchantCustomerId, string customerProfileId)
+        {
+            return _authorizeNetClient.FindCustomerProfileIdAsync(new AuthorizeNetCustomerLookupRequest
+            {
+                IsLiveMode = IsLiveMode,
+                ApiLogin = ApiLogin,
+                TransactionKey = TransactionKey,
+                MerchantCustomerId = merchantCustomerId,
+                CustomerProfileId = customerProfileId,
+            });
+        }
+
         protected virtual async Task<StoredPaymentMethod> CreateCardFromTransactionAsync(AuthorizeNetTransactionResult transactionResult, CustomerOrder order, PaymentIn payment, StoredCredentialUsage usage, string cardOwnerId)
         {
             if (string.IsNullOrEmpty(cardOwnerId))
@@ -808,6 +838,9 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
             }
         }
 
+        /// <summary>Card code (CVV) or address (AVS) mismatches that the merchant's filters refuse.</summary>
+        private static readonly HashSet<string> _cardDetailsMismatchReasonCodes = ["27", "44", "45", "65", "127", "165"];
+
         private static StorePaymentMethodRequestResult GetStoreFailure(AuthorizeNetCustomerProfileResult profileResult)
         {
             var validation = new AuthorizeNetTransactionResult
@@ -823,6 +856,13 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
             if (outcome == ChargeOutcome.Succeeded)
             {
                 outcome = ChargeOutcome.ProviderError;
+            }
+
+            // The customer has just typed the card code and the billing address: a refusal by the card code or address
+            // filter means they don't match the card, so the customer is asked to check them.
+            if (validation.ReasonCode != null && _cardDetailsMismatchReasonCodes.Contains(validation.ReasonCode))
+            {
+                outcome = ChargeOutcome.SoftDecline;
             }
 
             // A customer profile holds at most 10 payment profiles; removing a saved card makes room for another.

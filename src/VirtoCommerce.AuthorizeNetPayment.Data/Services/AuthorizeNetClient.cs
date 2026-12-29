@@ -324,11 +324,17 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Services
         {
             SetApiMode(request.IsLiveMode);
 
-            var controller = new getCustomerProfileController(new getCustomerProfileRequest
-            {
-                merchantAuthentication = GetMerchantAuthentication(request),
-                merchantCustomerId = request.MerchantCustomerId,
-            });
+            var controller = new getCustomerProfileController(string.IsNullOrEmpty(request.CustomerProfileId)
+                ? new getCustomerProfileRequest
+                {
+                    merchantAuthentication = GetMerchantAuthentication(request),
+                    merchantCustomerId = request.MerchantCustomerId,
+                }
+                : new getCustomerProfileRequest
+                {
+                    merchantAuthentication = GetMerchantAuthentication(request),
+                    customerProfileId = request.CustomerProfileId,
+                });
             controller.Execute();
 
             ANetApiResponse apiResponse = controller.GetApiResponse();
