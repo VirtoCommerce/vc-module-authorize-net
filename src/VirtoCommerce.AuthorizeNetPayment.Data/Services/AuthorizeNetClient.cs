@@ -111,6 +111,7 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Services
                 AccountType = card?.cardType,
                 AuthCode = transaction.authCode,
                 AuthAmount = transaction.authAmount,
+                SettleAmount = transaction.settleAmount,
                 ResponseReasonCode = transaction.responseReasonCode.ToString(CultureInfo.InvariantCulture),
                 NetworkTransactionId = transaction.networkTransId,
                 OriginalNetworkTransactionId = transaction.originalNetworkTransId,

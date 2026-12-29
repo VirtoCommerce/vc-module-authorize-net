@@ -8,6 +8,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Newtonsoft.Json;
 using VirtoCommerce.AuthorizeNetPayment.Core;
@@ -48,6 +49,15 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
             _authorizeNetClient = authorizeNetClient;
             _authorizeNetCheckoutService = authorizeNetCheckoutService;
             _logger = logger;
+        }
+
+        [Obsolete("Use the constructor with ILogger: without it, failures of saved-card operations aren't logged.", DiagnosticId = "VC0015", UrlFormat = "https://docs.virtocommerce.org/products/products-virto3-versions")]
+        public AuthorizeNetPaymentMethod(
+            IAuthorizeNetClient authorizeNetClient,
+            IAuthorizeNetCheckoutService authorizeNetCheckoutService,
+            IOptions<AuthorizeNetPaymentMethodOptions> options)
+            : this(authorizeNetClient, authorizeNetCheckoutService, options, NullLogger<AuthorizeNetPaymentMethod>.Instance)
+        {
         }
 
         public override PaymentMethodGroupType PaymentMethodGroupType => PaymentMethodGroupType.Alternative;
@@ -284,18 +294,6 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
                 throw new InvalidOperationException("Transaction ID is empty.");
             }
 
-            var capturedAmount = GetCapturedAmount(payment);
-            var refundableAmount = capturedAmount - GetRefundedAmount(payment);
-            var refundAmount = request.AmountToRefund > 0 ? request.AmountToRefund : refundableAmount;
-
-            if (refundableAmount <= 0 || refundAmount > refundableAmount)
-            {
-                return new RefundPaymentRequestResult
-                {
-                    ErrorMessage = string.Format(CultureInfo.InvariantCulture, "The refund exceeds the amount that can still be refunded: {0:0.00}.", Math.Max(refundableAmount, 0m)),
-                };
-            }
-
             var transactionDetailsRequest = new AuthorizeNetTransactionRequest
             {
                 IsLiveMode = IsLiveMode,
@@ -305,6 +303,18 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
             };
 
             var transactionDetails = await _authorizeNetClient.GetTransactionDetailsAsync(transactionDetailsRequest);
+
+            var capturedAmount = GetCapturedAmount(payment, transactionDetails);
+            var refundableAmount = capturedAmount - GetRefundedAmount(request, payment, transactionDetails.IsSettled);
+            var refundAmount = request.AmountToRefund > 0 ? RoundAmount(request.AmountToRefund) : refundableAmount;
+
+            if (refundableAmount <= 0 || refundAmount > refundableAmount)
+            {
+                return new RefundPaymentRequestResult
+                {
+                    ErrorMessage = string.Format(CultureInfo.InvariantCulture, "The refund exceeds the amount that can still be refunded: {0:0.00}.", Math.Max(refundableAmount, 0m)),
+                };
+            }
 
             if (transactionDetails.IsSettled)
             {
@@ -384,20 +394,63 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
         }
 
         /// <summary>
-        /// The captured amount: the sum of the processed capture documents, or the whole payment when it has none
-        /// (a sale, or a capture made without a document).
+        /// The captured amount: the sum of the processed capture documents, or the whole payment when it has no documents
+        /// (a sale, or a capture made without a document). When there are documents but none is processed, a capture may have
+        /// been recorded wrong, so the amount Authorize.Net settled limits the payment's.
         /// </summary>
-        private static decimal GetCapturedAmount(PaymentIn payment)
+        private static decimal GetCapturedAmount(PaymentIn payment, AuthorizeNetTransactionResult transactionDetails)
         {
-            var captures = payment.Captures?.Where(x => x.Status == nameof(CaptureStatus.Processed)).ToList();
-            return captures?.Count > 0 ? captures.Sum(x => x.Amount) : payment.Sum;
+            if (payment.Captures.IsNullOrEmpty())
+            {
+                return RoundAmount(payment.Sum);
+            }
+
+            var captures = payment.Captures.Where(x => x.Status == nameof(CaptureStatus.Processed)).ToList();
+            if (captures.Count > 0)
+            {
+                return RoundAmount(captures.Sum(x => x.Amount));
+            }
+
+            return RoundAmount(transactionDetails.SettleAmount > 0 ? Math.Min(transactionDetails.SettleAmount.Value, payment.Sum) : payment.Sum);
         }
 
-        /// <summary>The amount already returned. The refund being processed is still pending, so it isn't counted.</summary>
-        private static decimal GetRefundedAmount(PaymentIn payment)
+        /// <summary>
+        /// The amount already returned. Once the transaction has settled, another refund that is still pending counts too:
+        /// it may have been paid without its result being recorded. Before that, Authorize.Net can't have refunded anything.
+        /// </summary>
+        private static decimal GetRefundedAmount(RefundPaymentRequest request, PaymentIn payment, bool isSettled)
         {
-            return payment.Refunds?.Where(x => x.Status == nameof(RefundStatus.Processed)).Sum(x => x.Amount) ?? 0m;
+            if (payment.Refunds.IsNullOrEmpty())
+            {
+                return 0m;
+            }
+
+            var refunded = payment.Refunds.Where(x => x.Status == nameof(RefundStatus.Processed)).Sum(x => x.Amount);
+            if (isSettled)
+            {
+                var pending = payment.Refunds.Where(x => x.Status == nameof(RefundStatus.Pending)).ToList();
+                var current = FindCurrentRefund(request, pending);
+                refunded += pending.Where(x => !ReferenceEquals(x, current)).Sum(x => x.Amount);
+            }
+
+            return RoundAmount(refunded);
         }
+
+        /// <summary>
+        /// The document of the refund being processed, which the Orders module creates before it calls the payment method.
+        /// A refund of everything that is left (no amount) has none.
+        /// </summary>
+        private static Refund FindCurrentRefund(RefundPaymentRequest request, IList<Refund> pendingRefunds)
+        {
+            var transactionId = request.Parameters?[nameof(Refund.TransactionId)];
+
+            return pendingRefunds.LastOrDefault(x =>
+                RoundAmount(x.Amount) == RoundAmount(request.AmountToRefund) &&
+                (transactionId == null || transactionId == (x.TransactionId ?? string.Empty)));
+        }
+
+        /// <summary>Payment sums can carry fractions of a cent, but a refund is entered and paid in cents.</summary>
+        private static decimal RoundAmount(decimal amount) => Math.Round(amount, 2, MidpointRounding.AwayFromZero);
 
         public override async Task<VoidPaymentRequestResult> VoidProcessPaymentAsync(VoidPaymentRequest request, CancellationToken cancellationToken = default)
         {
@@ -573,27 +626,10 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
                 },
             };
 
-            AuthorizeNetTransactionResult transactionResult;
-            try
+            var (transactionResult, failure) = await SendStoredPaymentAsync(transactionRequest);
+            if (failure != null)
             {
-                transactionResult = await _authorizeNetClient.CreateTransactionAsync(transactionRequest);
-
-                if (transactionResult.IsDuplicate && !string.IsNullOrEmpty(transactionResult.TransactionId))
-                {
-                    // The same charge was already sent (a replay after a crash or a timeout): report the original transaction.
-                    transactionResult = await GetTransactionDetailsAsync(transactionResult.TransactionId);
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Authorize.Net stored card charge failed for order {OrderId}", request.OrderId);
-                return new ProcessStoredPaymentRequestResult
-                {
-                    Outcome = ChargeOutcome.ProviderError,
-                    ErrorMessage = "The payment provider is not available. Please try again later.",
-                    RawMessage = ex.Message,
-                    RetryAfter = AuthorizeNetChargeOutcomeMapper.ProcessorErrorRetryAfter,
-                };
+                return failure;
             }
 
             // Transaction details (the original of a duplicate) carry a status instead of a response of their own.
@@ -635,6 +671,53 @@ namespace VirtoCommerce.AuthorizeNetPayment.Data.Providers
             }
 
             return result;
+        }
+
+        /// <summary>
+        /// Sends the charge. When the same charge was already sent (a replay after a crash or a timeout), returns the original
+        /// transaction. When that one can't be read, the charge may have succeeded: it is a provider error to retry with the
+        /// same idempotency key, never a decline of the card.
+        /// </summary>
+        private async Task<(AuthorizeNetTransactionResult Transaction, ProcessStoredPaymentRequestResult Failure)> SendStoredPaymentAsync(AuthorizeNetCreateTransactionRequest transactionRequest)
+        {
+            string originalTransactionId = null;
+            try
+            {
+                var transactionResult = await _authorizeNetClient.CreateTransactionAsync(transactionRequest);
+                if (!transactionResult.IsDuplicate || string.IsNullOrEmpty(transactionResult.TransactionId))
+                {
+                    return (transactionResult, null);
+                }
+
+                originalTransactionId = transactionResult.TransactionId;
+                var original = await GetTransactionDetailsAsync(originalTransactionId);
+                if (!string.IsNullOrEmpty(original.TransactionStatus))
+                {
+                    return (original, null);
+                }
+
+                _logger.LogError("Authorize.Net could not find the original transaction {TransactionId} of a repeated charge for order {OrderId}: {Reason}",
+                    originalTransactionId, transactionRequest.OrderId, original.TransactionMessage.Description);
+                return (null, CreateProviderError(originalTransactionId, original.ReasonCode, original.TransactionMessage.Description));
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Authorize.Net stored card charge failed for order {OrderId}", transactionRequest.OrderId);
+                return (null, CreateProviderError(originalTransactionId, rawCode: null, ex.Message));
+            }
+        }
+
+        private static ProcessStoredPaymentRequestResult CreateProviderError(string transactionId, string rawCode, string rawMessage)
+        {
+            return new ProcessStoredPaymentRequestResult
+            {
+                Outcome = ChargeOutcome.ProviderError,
+                TransactionId = transactionId,
+                ErrorMessage = "The payment provider is not available. Please try again later.",
+                RawCode = rawCode,
+                RawMessage = rawMessage,
+                RetryAfter = AuthorizeNetChargeOutcomeMapper.ProcessorErrorRetryAfter,
+            };
         }
 
         /// <summary>

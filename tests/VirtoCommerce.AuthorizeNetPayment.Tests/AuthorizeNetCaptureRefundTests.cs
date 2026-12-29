@@ -1,3 +1,4 @@
+using System.Collections.Specialized;
 using System.Globalization;
 using System.IO;
 using System.Threading.Tasks;
@@ -182,11 +183,96 @@ public class AuthorizeNetCaptureRefundTests
         payment.VoidedDate.HasValue.Should().Be(expected);
     }
 
-    private static AuthorizeNetPaymentMethodTestContext CreateContext(string transactionStatus)
+    [Fact]
+    public async Task Refund_EverythingLeft_LeavesOutARefundThatMayHaveBeenPaid()
+    {
+        // The order is cancelled: no amount and no refund document of its own. The pending refund may have been paid.
+        var context = CreateContext("settledSuccessfully");
+        var payment = PaidPayment();
+        payment.Refunds = [ProcessedRefund(10m), PendingRefund(5m, null)];
+
+        var result = await RefundAsync(context, payment, 0m);
+
+        result.IsSuccess.Should().BeTrue();
+        VerifyRefunded(context, 10m);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("refund-2")]
+    public async Task Refund_CountsTheOtherPendingRefundButNotItself(string transactionId)
+    {
+        var payment = PaidPayment();
+        payment.Refunds = [ProcessedRefund(10m), PendingRefund(5m, null), PendingRefund(10m, transactionId)];
+        var context = CreateContext("settledSuccessfully");
+
+        var result = await RefundAsync(context, payment, 10m, transactionId);
+
+        result.IsSuccess.Should().BeTrue();
+        result.NewPaymentStatus.Should().Be(PaymentStatus.Refunded);
+
+        payment.PaymentStatus = PaymentStatus.PartiallyRefunded;
+        payment.Refunds = [ProcessedRefund(10m), PendingRefund(5m, null), PendingRefund(11m, transactionId)];
+        var tooMuch = await RefundAsync(context, payment, 11m, transactionId);
+
+        tooMuch.IsSuccess.Should().BeFalse();
+        tooMuch.ErrorMessage.Should().Contain("10.00");
+    }
+
+    [Fact]
+    public async Task Refund_BeforeSettlement_PendingRefundDoesNotStopTheVoid()
+    {
+        // Nothing can be refunded before settlement, so the pending refund can't have been paid.
+        var context = CreateContext("capturedPendingSettlement");
+        var payment = PaidPayment();
+        payment.Refunds = [PendingRefund(5m, "refund-1")];
+
+        var result = await RefundAsync(context, payment, 0m);
+
+        result.IsSuccess.Should().BeTrue();
+        context.Client.Verify(x => x.VoidTransactionAsync(It.IsAny<AuthorizeNetVoidTransactionRequest>()), Times.Once);
+    }
+
+    [Theory]
+    [InlineData(18.5, 18.5)]
+    [InlineData(null, 25)]
+    public async Task Refund_CaptureDocumentsButNoneProcessed_UsesTheSettledAmount(double? settledAmount, double expected)
+    {
+        var context = CreateContext("settledSuccessfully", (decimal?)settledAmount);
+        var payment = PaidPayment();
+        payment.Captures = [new Capture { Amount = 18.5m, Status = nameof(CaptureStatus.Rejected) }];
+
+        var result = await RefundAsync(context, payment, 0m);
+
+        result.IsSuccess.Should().BeTrue();
+        VerifyRefunded(context, (decimal)expected);
+    }
+
+    [Theory]
+    [InlineData(18.51)]
+    [InlineData(18.505)]
+    public async Task Refund_AmountsAreComparedInCents(double amount)
+    {
+        var context = CreateContext("settledSuccessfully");
+        var payment = PaidPayment();
+        payment.Sum = 18.505m;
+
+        var result = await RefundAsync(context, payment, (decimal)amount);
+
+        result.IsSuccess.Should().BeTrue();
+        result.NewPaymentStatus.Should().Be(PaymentStatus.Refunded);
+        VerifyRefunded(context, 18.51m);
+    }
+
+    private static Refund ProcessedRefund(decimal amount) => new() { Amount = amount, Status = nameof(RefundStatus.Processed) };
+
+    private static Refund PendingRefund(decimal amount, string transactionId) => new() { Amount = amount, TransactionId = transactionId, Status = nameof(RefundStatus.Pending) };
+
+    private static AuthorizeNetPaymentMethodTestContext CreateContext(string transactionStatus, decimal? settledAmount = null)
     {
         var context = new AuthorizeNetPaymentMethodTestContext();
         context.Client.Setup(x => x.GetTransactionDetailsAsync(It.IsAny<AuthorizeNetTransactionRequest>()))
-            .ReturnsAsync(new AuthorizeNetTransactionResult { TransactionStatus = transactionStatus, PaymentData = "1111" });
+            .ReturnsAsync(new AuthorizeNetTransactionResult { TransactionStatus = transactionStatus, PaymentData = "1111", SettleAmount = settledAmount });
         context.Client.Setup(x => x.RefundTransactionAsync(It.IsAny<AuthorizeNetRefundTransactionRequest>())).ReturnsAsync(Approved("refund-1"));
         context.Client.Setup(x => x.VoidTransactionAsync(It.IsAny<AuthorizeNetVoidTransactionRequest>())).ReturnsAsync(Approved("void-1"));
         return context;
@@ -208,9 +294,15 @@ public class AuthorizeNetCaptureRefundTests
         return payment;
     }
 
-    private static Task<RefundPaymentRequestResult> RefundAsync(AuthorizeNetPaymentMethodTestContext context, PaymentIn payment, decimal amount)
+    private static Task<RefundPaymentRequestResult> RefundAsync(AuthorizeNetPaymentMethodTestContext context, PaymentIn payment, decimal amount, string transactionId = null)
     {
-        var request = new RefundPaymentRequest { Payment = payment, Order = new CustomerOrder { Id = "order-1" }, AmountToRefund = amount };
+        var request = new RefundPaymentRequest
+        {
+            Payment = payment,
+            Order = new CustomerOrder { Id = "order-1" },
+            AmountToRefund = amount,
+            Parameters = new NameValueCollection { { "TransactionId", transactionId ?? string.Empty } }, // as the Orders module sends it
+        };
         return context.Method.RefundProcessPaymentAsync(request, TestContext.Current.CancellationToken);
     }
 

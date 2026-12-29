@@ -91,6 +91,9 @@ namespace VirtoCommerce.AuthorizeNetPayment.Core.Models
         /// <summary>The authorized amount, from transaction details.</summary>
         public decimal? AuthAmount { get; set; }
 
+        /// <summary>The amount settled, or to be settled, from transaction details.</summary>
+        public decimal? SettleAmount { get; set; }
+
         /// <summary>The response reason code, from transaction details.</summary>
         public string ResponseReasonCode { get; set; }
 

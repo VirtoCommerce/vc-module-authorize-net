@@ -7,6 +7,7 @@ using FluentAssertions;
 using Moq;
 using VirtoCommerce.AuthorizeNetPayment.Core;
 using VirtoCommerce.AuthorizeNetPayment.Core.Models;
+using VirtoCommerce.AuthorizeNetPayment.Core.Services;
 using VirtoCommerce.AuthorizeNetPayment.Data.Providers;
 using VirtoCommerce.OrdersModule.Core.Model;
 using VirtoCommerce.PaymentModule.Core.Model;
@@ -115,6 +116,44 @@ namespace VirtoCommerce.AuthorizeNetPayment.Tests
             result.TransactionId.Should().Be("original-txn");
             result.Amount.Should().Be(25m);
             context.Client.Verify(x => x.CreateTransactionAsync(It.IsAny<AuthorizeNetCreateTransactionRequest>()), Times.Once);
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task ProcessStoredPayment_DuplicateCannotBeRead_IsAProviderErrorNotACardDecline(bool throws)
+        {
+            var context = new AuthorizeNetPaymentMethodTestContext();
+            var duplicate = new AuthorizeNetTransactionResult { TransactionResponseCode = "3", TransactionId = "original-txn" };
+            duplicate.TransactionErrors.Add(new AuthorizeNetTransactionMessage { Code = "11" });
+            context.Client.Setup(x => x.CreateTransactionAsync(It.IsAny<AuthorizeNetCreateTransactionRequest>())).ReturnsAsync(duplicate);
+            var lookup = context.Client.Setup(x => x.GetTransactionDetailsAsync(It.IsAny<AuthorizeNetTransactionRequest>()));
+            if (throws)
+            {
+                lookup.ThrowsAsync(new System.InvalidOperationException("timeout"));
+            }
+            else
+            {
+                lookup.ReturnsAsync(new AuthorizeNetTransactionResult { Errors = [new AuthorizeNetTransactionMessage { Code = "E00040", Description = "The record cannot be found." }] });
+            }
+
+            var result = await context.Method.ProcessStoredPaymentAsync(ChargeRequest(MerchantInitiatedReason.Recurring), TestContext.Current.CancellationToken);
+
+            result.IsSuccess.Should().BeFalse();
+            result.Outcome.Should().Be(ChargeOutcome.ProviderError, "the original charge may have succeeded, so the card must not be blamed");
+            result.TransactionId.Should().Be("original-txn");
+            result.RetryAfter.Should().NotBeNull();
+            result.RawMessage.Should().Contain(throws ? "timeout" : "cannot be found");
+        }
+
+        [Fact]
+        public void ObsoleteConstructor_StillWorks()
+        {
+#pragma warning disable VC0015 // The obsolete constructor must keep working for subclasses that call it
+            var method = new AuthorizeNetPaymentMethod(new Mock<IAuthorizeNetClient>().Object, null, null);
+#pragma warning restore VC0015
+
+            method.Code.Should().Be(nameof(AuthorizeNetPaymentMethod));
         }
 
         [Fact]
