@@ -21,9 +21,12 @@
     <PackageReference Include="DotLiquid" Version="2.3.197" />
     
     <PackageReference Include="VirtoCommerce.OrdersModule.Core" Version="3.1018.0" />
-    <PackageReference Include="VirtoCommerce.PaymentModule.Core" Version="3.1010.0" />
+    <PackageReference Include="VirtoCommerce.PaymentModule.Core" Version="3.1019.0" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\VirtoCommerce.AuthorizeNetPayment.Core\VirtoCommerce.AuthorizeNetPayment.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="VirtoCommerce.AuthorizeNetPayment.Tests" />
   </ItemGroup>
 </Project>

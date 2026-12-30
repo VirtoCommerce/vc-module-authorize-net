@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using VirtoCommerce.Platform.Core.Settings;
 
@@ -13,6 +14,35 @@ namespace VirtoCommerce.AuthorizeNetPayment.Core
 
         public const string DataDescriptorParamName = "dataDescriptor";
         public const string DataValueParamName = "dataValue";
+
+        /// <summary>The card's billing address, posted with a card saved from the customer's account.</summary>
+        public const string BillingFirstNameParamName = "billingFirstName";
+        public const string BillingLastNameParamName = "billingLastName";
+        public const string BillingAddressParamName = "billingAddress";
+        public const string BillingCityParamName = "billingCity";
+        public const string BillingStateParamName = "billingState";
+        public const string BillingZipParamName = "billingZip";
+        public const string BillingCountryParamName = "billingCountry";
+
+        /// <summary>
+        /// How long the gateway answers a repeated stored-card charge with the original transaction: the maximum, eight hours.
+        /// </summary>
+        public const int StoredPaymentDuplicateWindowSeconds = 28800;
+
+        /// <summary>The response reason code of a transaction refused as a duplicate of one sent within the duplicate window.</summary>
+        public const string DuplicateTransactionReasonCode = "11";
+
+        /// <summary>The customer profile already holds the most payment profiles Authorize.Net allows (10).</summary>
+        public const string PaymentProfileLimitErrorCode = "E00042";
+
+        /// <summary>Authorize.Net's default duplicate window: the same card and amount are refused again for this long.</summary>
+        public static readonly TimeSpan DuplicateWindow = TimeSpan.FromMinutes(2);
+
+        /// <summary>Decimal places of an amount paid in cents.</summary>
+        public const int AmountDecimals = 2;
+
+        /// <summary>Authorize.Net limits merchant customer IDs and invoice numbers to 20 characters.</summary>
+        public const int MaxReferenceLength = 20;
 
         public static class Settings
         {

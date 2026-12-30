@@ -2,6 +2,19 @@
 
 The Authorize.Net payment module provides integration with Authorize.Net using <a href="http://developer.authorize.net/api" target="_blank">Accept.js</a> and <a href="https://developer.authorize.net/api/reference/index.html#accept-suite-create-an-accept-payment-transaction">Authorize.net API</a>.
 
+## Features
+
+* **Card payments with Accept.js.** The storefront sends the card to Authorize.Net from the browser and gets a one-time token (nonce). The card number and the card code never reach Virto Commerce.
+* **Sale or Authorize/Capture**, with partial capture, partial and full refund, and void.
+* **Saved cards (card on file)**, through the Payment module's stored credential contract (`ISupportStoredCredentialFlow`). Each card is a payment profile in the customer's Customer Information Manager (CIM) profile; Virto Commerce keeps only its IDs, brand, last 4 digits and expiry.
+  * Save a card on the account page (**Account › Payment methods**), checked with a $0 authorization and the billing address.
+  * Save the card of a checkout payment ("Save this card for future payments"). The card goes to the user who pays, also when a colleague pays an order of the same organization.
+  * Pay at checkout with a saved card, without entering card data.
+  * Charge a saved card without the customer present (merchant-initiated), e.g. subscription renewals. A repeated charge with the same idempotency key inside 8 hours is recognized as a duplicate and not charged twice.
+  * Remove a saved card at Authorize.Net.
+  * One CIM profile per customer, found by a merchant customer ID made from the user ID. A card added right after a checkout saved one goes to that profile, though Authorize.Net doesn't find a new profile by its merchant customer ID right away.
+  * Clear messages for the customer: a declined card or mismatched card details, the same card checked again within 2 minutes ("wait two minutes"), and the 10 cards a CIM profile can hold ("remove a card you no longer use").
+
 ## Store settings UI
 
 ![Store settings](docs/media/authorize-net-store-settings.png)
@@ -43,6 +56,24 @@ Nonconfidential settings should be configured at Store-specific settings - Store
 * **Process Payment action URL** - URL for post process payment in VC Storefront: {put storefront url here}/api/payments/an/registerpayment.
 * **Payment action type** - Action type of payment: Sale or Authorize/Capture. In "Sale" mode a transaction is automatically submitted for settlement. In "Authorize/Capture" the transaction amount is sent for authorization only. The merchant must manually capture the transaction in the Merchant Interface.
 
+
+## Authorize.Net account setup
+
+Check these settings in the Authorize.Net Merchant Interface (Account › Settings) before taking payments, and in the sandbox before testing.
+
+| What | Where | Why |
+|---|---|---|
+| **API Login ID and Transaction Key** | Account › Security Settings › API Credentials & Keys | Go to `Payments:AuthorizeNet` in appsettings.json (above). The Accept.js public client key is fetched with them; nothing else is needed. |
+| **Currency** | Fixed for the account (the sandbox one is chosen at sign-up) | Orders must be in the account's currency. Another currency is refused with reason code **39**. Give the store that currency and prices in it. |
+| **Card Code Verification filter** | Account › Security Settings › Basic Fraud Settings › Card Code Verification | A saved card is charged without the card code, so its CVV response is **P** (not processed). If "P" is set to reject, every payment with a saved card and every subscription renewal is declined with reason code **65**. Do not reject "P". Keep rejecting **N** (does not match): a card added with a wrong card code is then refused, and the customer is asked to check the card details. |
+| **Address Verification Service (AVS) filter** | Account › Security Settings › Basic Fraud Settings › Address Verification Service | Adding a card sends its billing address. Rejected AVS responses refuse the card with reason codes **27**, **45** or **127**; the customer is asked to check the details. Charges of a saved card use the address stored with it. |
+| **Fraud Detection Suite** | Account › Fraud Detection Suite | Filters set to "hold for review" make Authorize.Net accept a payment and hold it (reason code **252**). The module does not treat a held payment as paid. |
+| **Customer Information Manager** | Included in the account | Saved cards are CIM payment profiles. A customer profile holds at most 10 cards (error **E00042**). |
+
+Saved cards in the storefront also need:
+
+* The **Authorize.Net payment method active** in the store: the account's **Payment methods** page and its menu link appear only when the store has a payment method that saves cards.
+* **Mode** set to **Test** for the sandbox (Accept.js test path and the `apitest.authorize.net` endpoint) and to **Real** for production; the API credentials must be from the same environment.
 
 ## Documentation
 * [Authorize.Net module user documentation](https://docs.virtocommerce.org/platform/user-guide/authorize-net/overview/)
